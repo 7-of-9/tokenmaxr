@@ -51,7 +51,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry1.outputs.page_url || steps.retry2.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       # A new repository has no data (and maybe no Pages yet): nothing to deploy.
@@ -101,6 +101,22 @@ jobs:
         with:
           path: _site
           retention-days: 1
+      # GitHub sometimes cannot find the artifact it has just stored ("No
+      # artifacts named github-pages were found"), a glitch on its side that
+      # passes within minutes (owner report 2026-11-25): wait and try again,
+      # twice, before the run fails.
       - id: deployment
         if: steps.changed.outputs.deploy == '1'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+      - id: retry1
+        if: steps.deployment.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - if: steps.retry1.outcome == 'failure'
+        run: sleep 90
+      - id: retry2
+        if: steps.retry1.outcome == 'failure'
         uses: actions/deploy-pages@v4

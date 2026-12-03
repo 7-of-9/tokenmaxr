@@ -17,3 +17,6 @@ interface Window {
     }
   ) => void
 }
+/** True in a build of the gallery for another site (the private gallery): this site's folders, documents,
+ *  captions and notices are compiled out of it. */
+declare const __EXTERNAL_GALLERY__: boolean

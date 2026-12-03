@@ -1,6 +1,6 @@
 // Preload every period of every account, so expanding a row or choosing a period never touches the network.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LimitsDenied, type Account } from './limits'
+import { LimitsDenied, scopedWeekMeters, type Account, type AccountActivity } from './limits'
 import { clearProjectCache, DEFAULT_PROJECT_RANGE, isProjectRange, mockProjectUsageSet, readProjectCache, writeProjectCache, type ProjectRange, type ProjectUsageResponse, type ProjectUsageSet } from './projectUsage'
 import { useUsageSource } from './source'
 import { LOCAL_PREFS, useTokensSite, type SitePrefs } from './site'
@@ -35,10 +35,15 @@ export interface ProjectUsageStore {
   retry(accountKey: string): void
 }
 
-export interface ProjectExpansionProps { mock: boolean; usage: ProjectUsageStore }
+export interface ProjectExpansionProps {
+  mock: boolean
+  usage: ProjectUsageStore
+  /** Live activity per `provider|acct` (the activity gears); absent while unknown or where the source has none. */
+  activity?: Map<string, AccountActivity>
+}
 
 /** resetMinute is rounded: readings of one reset differ by milliseconds, and each must not read again. */
-interface Target { accountKey: string; meterId: string; resetsAt: number; resetMinute: number }
+interface Target { accountKey: string; meterId: string; resetsAt: number; resetMinute: number; scope?: string }
 const RANGE_STORAGE = 'd0m1.tokens.projects.ranges'
 
 function savedRanges(prefs: SitePrefs): Record<string, ProjectRange> {
@@ -75,10 +80,10 @@ export function useProjectUsage(accounts: Account[], mock: boolean, reloadKey: n
       const meterId = account.projectMeterId ?? account.week?.key
       if (!meterId) continue
       const resetsAt = account.week?.resetsAt ?? 0
-      targets.push({ accountKey: account.key, meterId, resetsAt, resetMinute: Math.round(resetsAt / 60_000) })
+      targets.push({ accountKey: account.key, meterId, resetsAt, resetMinute: Math.round(resetsAt / 60_000), scope: mock ? scopedWeekMeters(account)[0]?.meter.scope : undefined })
     }
     return JSON.stringify(targets)
-  }, [accounts])
+  }, [accounts, mock])
   const epoch = JSON.stringify([source.cacheKey, authKey, mock])
   const [loads, setLoads] = useState<{ epoch: string; byAccount: Record<string, SetLoad> }>({ epoch, byAccount: {} })
   const cached = useMemo(() => (mock ? {} : readProjectCache(authKey)), [authKey, mock])
@@ -105,10 +110,10 @@ export function useProjectUsage(accounts: Account[], mock: boolean, reloadKey: n
     }
     const doneKey = (target: Target) => `${target.meterId}|${target.resetMinute}`
     const read = async (target: Target) => {
-      const { accountKey, meterId, resetsAt } = target
+      const { accountKey, meterId, resetsAt, scope } = target
       if (mock) {
         done.current.byMeter.set(doneKey(target), Date.now())
-        update(accountKey, { status: 'ok', data: mockProjectUsageSet(resetsAt), at: Date.now() })
+        update(accountKey, { status: 'ok', data: mockProjectUsageSet(resetsAt, Date.now(), scope), at: Date.now() })
         return
       }
       if (!fetchProjects || inflight.has(accountKey)) return
@@ -162,12 +167,18 @@ export function useProjectUsage(accounts: Account[], mock: boolean, reloadKey: n
       update(target.accountKey, { status: 'loading' })
       void read(target)
     }
-    void readAll(target => Date.now() - (done.current.byMeter.get(doneKey(target)) ?? 0) >= PROJECTS_REFRESH_MS)
-    const timer = window.setInterval(() => { void readAll() }, PROJECTS_REFRESH_MS)
+    const due = (target: Target) => Date.now() - (done.current.byMeter.get(doneKey(target)) ?? 0) >= PROJECTS_REFRESH_MS
+    // A hidden tab never refreshes: each read lists raw events across Azure regions, billed per byte (owner report
+    // 2026-11-20). Showing the tab again reads whatever is due.
+    if (!document.hidden) void readAll(due)
+    const timer = window.setInterval(() => { if (!document.hidden) void readAll() }, PROJECTS_REFRESH_MS)
+    const onVisible = () => { if (!document.hidden) void readAll(due) }
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       cancelled = true
       readOne.current = () => {}
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
       for (const controller of inflight.values()) controller.abort()
       inflight.clear()
     }

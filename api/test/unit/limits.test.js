@@ -67,6 +67,27 @@ test('validateLimit keeps a meter and rejects an email', () => {
   assert.equal(checkCaps({ usage: [], prompts: [], limits: new Array(51).fill({}) }).status, 413)
 })
 
+test('validateLimit keeps held resets and API credit, on their own windows only', () => {
+  const bare = { usedPercent: undefined }
+  const resets = validateLimit(snap({ ...bare, window: 'resets', scope: 'Weekly', count: 2 }), NOW)
+  assert.equal(resets.ok, true)
+  assert.deepEqual([resets.value.count, resets.value.scope, resets.value.resetsAt], [2, 'Weekly', '2026-10-06T15:00:00.000Z'])
+  assert.equal(validateLimit(snap({ ...bare, window: 'resets', count: 0 }), NOW).value.count, 0)
+  for (const count of [undefined, -1, 1.5, '2', 1000]) assert.equal(validateLimit(snap({ ...bare, window: 'resets', count }), NOW).ok, false)
+
+  const credit = validateLimit(snap({ ...bare, window: 'credit', remaining: 19999, total: 20000, currency: 'USD' }), NOW)
+  assert.equal(credit.ok, true)
+  assert.deepEqual([credit.value.remaining, credit.value.total, credit.value.currency], [19999, 20000, 'USD'])
+  assert.equal(validateLimit(snap({ ...bare, window: 'credit', remaining: 0 }), NOW).value.currency, 'USD')
+  for (const over of [{}, { remaining: 1.5 }, { remaining: 300, total: 200 }, { remaining: 1, currency: 'usd' }]) {
+    assert.equal(validateLimit(snap({ ...bare, window: 'credit', ...over }), NOW).ok, false)
+  }
+
+  // A meter never carries them.
+  const week = validateLimit(snap({ count: 3, remaining: 5, total: 9, currency: 'USD' }), NOW).value
+  assert.deepEqual([week.count, week.remaining, week.total, week.currency], [undefined, undefined, undefined, undefined])
+})
+
 test('newer limit snapshot replaces an older one, and only the owner can read them', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW })
   const store = memoryStore()

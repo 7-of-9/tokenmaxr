@@ -303,3 +303,28 @@ test('one project on two machines is one row', async () => {
   const b = (await f.read({ query: { range: '24h' } })).jsonBody
   assert.deepEqual(b.projects.map(p => [p.name, p.tokens, p.percent]), [['acx_custody', 100, 100]])
 })
+
+test('an account with a model-scoped week also counts that model\'s tokens per project; others answer unchanged', async () => {
+  const f = await fixture()
+  await f.store.table('accounts').create({ partitionKey: 'fleet', rowKey: 'kenc', enc: encryptJson(KEY, 'fleet-k', K.toString('base64')) })
+  await f.addPrompt('alpha', { workspace: '/example/projects/alpha' })
+  await f.addPrompt('beta', { workspace: '/example/projects/beta', session: 's_2222222222222222' })
+  const e = (id, over) => usage(id, { ts: '2026-10-28T00:30:00.000Z', acctQ: 'recorded', ws: ws('/example/projects/alpha'),
+    in: 100, cacheW: 0, cacheR: 0, out: 0, ...over })
+  await f.event(e('alpha-fable', { model: 'claude-fable-5-2', in: 300 }))
+  await f.event(e('alpha-fable-variant', { model: 'CLAUDE-FABLE-5-2[1m]', in: 50 }))
+  await f.event(e('alpha-opus', { model: 'claude-opus-5-5', in: 650 }))
+  await f.event(e('beta-opus', { ws: ws('/example/projects/beta'), model: 'claude-opus-5-5', in: 500 }))
+  const plain = (await f.read()).jsonBody
+  assert.equal('scope' in plain, false)
+  assert.equal('scopeTokens' in plain.totals, false)
+  assert.equal(plain.projects.some(p => 'scopeTokens' in p), false)
+  await upsertLimits(f.store, g => g(), [meter({ id: 'b'.repeat(32), scope: 'Fable', usedPercent: 40 })])
+  const b = (await f.read()).jsonBody
+  assert.equal(b.scope, 'Fable')
+  assert.deepEqual(b.projects.map(p => [p.name, p.tokens, p.scopeTokens]), [['alpha', 1000, 350], ['beta', 500, 0]])
+  assert.equal(b.totals.scopeTokens, 350)
+  const all = (await f.read({ query: { range: 'all' } })).jsonBody
+  assert.equal(all.ranges['7d'].scope, 'Fable')
+  assert.equal(all.ranges['7d'].totals.scopeTokens, 350)
+})

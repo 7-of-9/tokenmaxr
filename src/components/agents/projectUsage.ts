@@ -21,6 +21,8 @@ export interface ProjectUsageRow {
   calls: number
   /** Share of recorded account tokens, not share of subscription quota. */
   percent: number
+  /** Of `tokens`, those spent on the account's scoped model (`ProjectUsage.scope`); absent without one. */
+  scopeTokens?: number
 }
 
 export interface ProjectUsage {
@@ -32,7 +34,9 @@ export interface ProjectUsage {
   resetsAt: string | null
   projected: boolean
   timingLimited: boolean
-  totals: { tokens: number; exactTokens: number; estimatedTokens: number; calls: number; uncertainTokens: number }
+  totals: { tokens: number; exactTokens: number; estimatedTokens: number; calls: number; uncertainTokens: number; scopeTokens?: number }
+  /** The account's model-scoped week (Claude's "Fable"), when it has one: its tokens are counted apart. */
+  scope?: string
   projects: ProjectUsageRow[]
   undecryptablePrompts: number
 }
@@ -53,24 +57,24 @@ export function formatProjectShare(percent: number): string {
 }
 
 /** Synthetic layout data only; never fetched or shown outside ?mock=1. */
-export function mockProjectUsage(resetsAt: number, now = Date.now(), range: ProjectRange = DEFAULT_PROJECT_RANGE): ProjectUsage {
+export function mockProjectUsage(resetsAt: number, now = Date.now(), range: ProjectRange = DEFAULT_PROJECT_RANGE, scope?: string): ProjectUsage {
   const hours = { '30m': 0.5, '1h': 1, '3h': 3, '6h': 6, '12h': 12, '24h': 24, '3d': 72, '7d': 168 }
   const since = range === 'reset' ? resetsAt - 7 * 86_400_000 : now - hours[range] * 3_600_000
   const projects = [
     { key: 'research', name: 'family-research', path: '/example/projects/family-research', tokens: 254_800_000, exactTokens: 254_800_000, estimatedTokens: 0, calls: 840, percent: 91 },
     { key: 'website', name: 'personal-site', path: '/example/projects/personal-site', tokens: 22_400_000, exactTokens: 22_400_000, estimatedTokens: 0, calls: 120, percent: 8 },
     { key: 'unassigned', name: 'Unassigned project', path: '', tokens: 2_800_000, exactTokens: 2_800_000, estimatedTokens: 0, calls: 10, percent: 1 },
-  ]
+  ].map((project, i) => (scope ? { ...project, scopeTokens: [96_200_000, 0, 1_100_000][i] } : project))
   return {
     available: true, generatedAt: new Date(now).toISOString(), since: new Date(since).toISOString(), range,
     until: new Date(now).toISOString(), resetsAt: range === 'reset' ? new Date(resetsAt).toISOString() : null, projected: false, timingLimited: false,
-    totals: { tokens: 280_000_000, exactTokens: 280_000_000, estimatedTokens: 0, calls: 970, uncertainTokens: 0 },
-    projects, undecryptablePrompts: 0,
+    totals: { tokens: 280_000_000, exactTokens: 280_000_000, estimatedTokens: 0, calls: 970, uncertainTokens: 0, ...(scope ? { scopeTokens: 97_300_000 } : {}) },
+    ...(scope ? { scope } : {}), projects, undecryptablePrompts: 0,
   }
 }
 
-export function mockProjectUsageSet(resetsAt: number, now = Date.now()): ProjectUsageSet {
-  return Object.fromEntries(PROJECT_RANGES.map(([range]) => [range, mockProjectUsage(resetsAt, now, range)])) as ProjectUsageSet
+export function mockProjectUsageSet(resetsAt: number, now = Date.now(), scope?: string): ProjectUsageSet {
+  return Object.fromEntries(PROJECT_RANGES.map(([range]) => [range, mockProjectUsage(resetsAt, now, range, scope)])) as ProjectUsageSet
 }
 
 const CACHE_STORAGE = 'd0m1.tokens.projects.cache'

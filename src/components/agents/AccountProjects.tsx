@@ -17,16 +17,31 @@ export function ProjectUsageTable({ data }: { data: ProjectUsage }) {
     data.undecryptablePrompts > 0 && 'some names unreadable',
     data.timingLimited && 'untimed events excluded',
   ].filter((note): note is string => typeof note === 'string')
+  const scope = data.scope
+  const scoped = scope ? ' has-scope' : ''
   return <>
-    {data.projects.length ? <table className="limits-projects__table">
-      <caption>Recorded tokens by project. Share is of this account's recorded tokens, not its quota.</caption>
-      <thead><tr><th scope="col">Project</th><th scope="col">Share</th><th scope="col">Tokens</th></tr></thead>
-      <tbody>{data.projects.map(project => <tr key={project.key}>
-        <th scope="row" title={project.path || undefined}>{project.name}</th>
-        <td>{formatProjectShare(project.percent)}</td>
-        <td title={`${project.tokens.toLocaleString('en-GB')} tokens`}>{formatCompact(project.tokens)}</td>
-      </tr>)}</tbody>
-    </table> : <p className="limits-projects__empty">No usage recorded in this period.</p>}
+    {data.projects.length ? <div className="limits-projects__table" role="table" aria-label="Recorded tokens by project. Share is of this account's recorded tokens, not its quota.">
+      {/* The visible headings sit on the panel's title line (AccountProjects); these name the columns for readers. */}
+      <div className="limits-projects__sr" role="row">
+        <span role="columnheader">Project</span><span role="columnheader">Share</span>{scope && <span role="columnheader">{scope} tokens</span>}<span role="columnheader">Tokens</span>
+      </div>
+      {data.projects.map(project => {
+        const scopeTokens = project.scopeTokens ?? 0
+        return <div key={project.key} className={`limits-projects__row${scoped}`} role="row">
+          <span className="limits-projects__name" role="rowheader" title={project.path || undefined}>{project.name}</span>
+          {/* The gauge's own columns: its percentage, its bar and, on a Claude account, the slot under its battery. */}
+          <span className="limits-projects__gauge" role="presentation">
+            <span className="limits-projects__pct" role="cell">{formatProjectShare(project.percent)}</span>
+            <span className="limits-projects__bar" aria-hidden="true"><span style={{ width: `${Math.min(100, Math.max(0, project.percent))}%` }} /></span>
+            {scope && <span className="limits-projects__scope" role="cell"
+              title={scopeTokens > 0 ? `${scopeTokens.toLocaleString('en-GB')} ${scope} tokens · ${formatProjectShare(project.tokens ? 100 * scopeTokens / project.tokens : 0)} of this project's` : `No ${scope} tokens`}>
+              {scopeTokens > 0 ? formatCompact(scopeTokens) : ''}
+            </span>}
+          </span>
+          <span className="limits-projects__tokens" role="cell" title={`${project.tokens.toLocaleString('en-GB')} tokens`}>{formatCompact(project.tokens)}</span>
+        </div>
+      })}
+    </div> : <p className="limits-projects__empty">No usage recorded in this period.</p>}
     {caveats.length > 0 && <p className="limits-projects__note">{caveats.join(' · ')}</p>}
   </>
 }
@@ -42,20 +57,32 @@ export default function AccountProjects({ accountKey, resetsAt, mock, usage }: P
   if (!mock && !usage.supported) return <p className="limits-projects__note">Not available from this data source.</p>
   const load = usage.get(accountKey)
   const data = load?.status === 'ok' && load.data.available ? load.data : null
+  const hasRows = !!data && data.projects.length > 0
+  const scope = hasRows ? data.scope : undefined
+  const scopeTotal = data?.totals.scopeTokens ?? 0
+  // One title line (owner direction 2026-11-29): the period is the panel's title, and the columns' headings and
+  // the period's total sit on the same line, on the account row's own columns, so nothing is said twice. An
+  // account with a model-scoped week (Claude's Fable) has that model's tokens in a purple column under its battery.
   return <>
-    <div className="limits-projects__head">
-      <h3>Projects</h3>
-      {load?.status === 'ok' && load.stale && <LoadingIndicator label="Updating" inline quiet />}
-      {data && data.totals.tokens > 0 && <span className="limits-projects__total" title={`${data.totals.tokens.toLocaleString('en-GB')} tokens · ${DATE.format(new Date(data.since))} – ${DATE.format(new Date(data.until))}`}>{formatCompact(data.totals.tokens)}</span>}
-      <label className="limits-projects__filter">
-        <select aria-label="Project usage period" value={usage.range(accountKey)} onChange={event => {
-          if (isProjectRange(event.target.value)) usage.select(accountKey, event.target.value)
-        }}>
-          {PROJECT_RANGES.map(([range, label]) => <option key={range} value={range} disabled={range === 'reset' && !resetsAt}>{label}</option>)}
-        </select>
-      </label>
+    <div className={`limits-projects__row limits-projects__head${scope ? ' has-scope' : ''}`}>
+      <span className="limits-projects__name">
+        <label className="limits-projects__filter">
+          <select aria-label="Project usage period" value={usage.range(accountKey)} onChange={event => {
+            if (isProjectRange(event.target.value)) usage.select(accountKey, event.target.value)
+          }}>
+            {PROJECT_RANGES.map(([range, label]) => <option key={range} value={range} disabled={range === 'reset' && !resetsAt}>{label}</option>)}
+          </select>
+        </label>
+        {load?.status === 'ok' && load.stale && <LoadingIndicator label="Updating" inline quiet />}
+      </span>
+      {hasRows && <span className="limits-projects__gauge" aria-hidden="true">
+        <span className="limits-projects__pct">Share</span>
+        {scope && <span className="limits-projects__scope"
+          title={scopeTotal > 0 ? `${scope} · ${scopeTotal.toLocaleString('en-GB')} tokens in this period, ${formatProjectShare(data.totals.tokens ? 100 * scopeTotal / data.totals.tokens : 0)} of the total` : `${scope} · no tokens in this period`}>{scope}</span>}
+      </span>}
+      {data && data.totals.tokens > 0 && <span className="limits-projects__tokens limits-projects__total" title={`${data.totals.tokens.toLocaleString('en-GB')} tokens · ${DATE.format(new Date(data.since))} – ${DATE.format(new Date(data.until))}`}>{formatCompact(data.totals.tokens)}<span> tokens</span></span>}
     </div>
-    <div aria-live="polite" aria-busy={!load || load.status === 'loading'}>
+    <div className="limits-projects__body" aria-live="polite" aria-busy={!load || load.status === 'loading'}>
     {!load || load.status === 'loading' ? <LoadingIndicator label="Loading project usage" inline quiet /> :
     load.status === 'error' ? <div className="limits-projects__error" role="alert">
     <p>{load.message}</p><button type="button" className="agents-btn" onClick={() => usage.retry(accountKey)}>Try again</button>

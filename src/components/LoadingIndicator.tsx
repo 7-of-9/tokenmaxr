@@ -2,8 +2,8 @@ import type { ReactNode } from 'react'
 import './LoadingIndicator.css'
 
 /** The Projects loading ring, scoped so other pages' global .spinner rules cannot recolor it. */
-export default function LoadingIndicator({ label = 'Loading…', detail, inline = false, quiet = false }: {
-  /** quiet keeps the label for screen readers and shows only the ring. */
+export default function LoadingIndicator({ label = 'Loading…', detail, inline = false, quiet = true }: {
+  /** quiet (the default, owner direction 2026-11-27: the ring alone) keeps the label for screen readers only. */
   label?: string; detail?: ReactNode; inline?: boolean; quiet?: boolean
 }) {
   return (

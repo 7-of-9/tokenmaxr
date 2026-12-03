@@ -12,6 +12,7 @@ import { error, json } from './http.js'
 import { resolveCtx } from './context.js'
 import { ownerDecision } from './auth.js'
 import { isStatus } from './tables.js'
+import { readPayers, withPayers } from './payers.js'
 
 const PK = 'lim'
 const PRIVATE = { 'Cache-Control': 'private, no-store' }
@@ -122,6 +123,6 @@ export async function handleLimits(req, rawCtx) {
   const ctx = resolveCtx(rawCtx)
   const denied = authorise(req, ctx.env)
   if (denied) return denied
-  const items = await readLimits(ctx.store)
-  return json(200, { items }, PRIVATE)
+  const [items, payers] = await Promise.all([readLimits(ctx.store), readPayers(ctx.store)])
+  return json(200, { items: withPayers(items, payers) }, PRIVATE)
 }

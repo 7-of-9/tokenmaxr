@@ -1,5 +1,5 @@
 import LoadingIndicator from '../LoadingIndicator'
-import { clearAuth, refreshAuth, useAuth, useAuthLinks } from './auth'
+import { clearAuth, refreshAuth, useAuthLinks } from './auth'
 import type { Owner } from './site'
 import './AuthControls.css'
 import { clearProjectCache } from './projectUsage'
@@ -22,10 +22,3 @@ const AuthControls = ({ owner }: { owner: Owner }) => {
 }
 
 export default AuthControls
-
-/** The same controls on galleries, sharing the Tokens session and return-to URL. */
-export function GalleryAuthControls() {
-  const auth = useAuth()
-  const status = { checking: 'checking', anon: 'visitor', 'no-auth': 'unavailable', mock: 'visitor', 'signed-in': 'owner' } as const
-  return <AuthControls owner={{ status: status[auth.status], key: auth.status, controls: true }} />
-}

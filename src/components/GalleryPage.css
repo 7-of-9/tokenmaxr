@@ -394,12 +394,17 @@
     gap: 1.5rem;
 }
 
-/* Mobile: Force 1 column like regular galleries */
+/* Phones: a project's own page opens two columns wide, square tiles (owner, 2026-12-01; it was one column).
+   This is the grid's own layout, so pinch.ts starts from it and still pinches between 1 and 5 columns. */
 @media (max-width: 600px) {
   .gallery-track.project-subfolder {
-    /* Single column for easier viewing on mobile at default zoom */
-      grid-template-columns: 1fr;
-      gap: 1.5rem;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px;
+  }
+  /* Pinched out to one column, a tile keeps its usual height. */
+  body:not(.gallery-cols-1) .gallery-track.project-subfolder .gallery-item {
+      height: auto;
+      aspect-ratio: 1;
   }
 }
 
@@ -1700,49 +1705,5 @@
 
   .image-metadata-overlay .apple-labels-line {
     font-size: 0.58rem;
-  }
-}
-
-
-.gallery-auth {
-  flex: none;
-  margin-left: auto;
-  padding-left: 1rem;
-}
-
-@media (max-width: 640px) {
-  .gallery-with-auth {
-    --header-height: 100px;
-  }
-
-  .gallery-with-auth .gallery-header {
-    display: grid;
-    grid-template-columns: 32px minmax(0, 1fr);
-    grid-template-rows: 40px 44px;
-    align-content: center;
-    gap: 2px 8px;
-    padding: 6px 12px;
-  }
-
-  .gallery-with-auth .back-button {
-    grid-column: 1;
-    grid-row: 1;
-    width: 32px;
-    min-width: 0;
-    height: 40px;
-    margin-right: 0;
-  }
-
-  .gallery-with-auth .gallery-title {
-    grid-column: 2;
-    grid-row: 1;
-    max-width: none;
-  }
-
-  .gallery-with-auth .gallery-auth {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    justify-self: end;
-    padding-left: 0;
   }
 }

@@ -298,3 +298,71 @@ func TestClaudeFullNeedsLock(t *testing.T) {
 		t.Fatalf("old cache session %+v week %+v", by["session/"], by["week/"])
 	}
 }
+
+// Claude Code's own record of an unused limit reset becomes one "resets"
+// row: at least one held ("some"), or none; only for the login's account and
+// while Claude Code itself would still trust the record.
+func TestClaudeHeldResetRecord(t *testing.T) {
+	now := time.Now().UTC()
+	ms := func(t time.Time) int64 { return t.UnixMilli() }
+	hash := func(p, id string) string { return "a_" + id }
+	collect := func(cache string, withMeter bool) []model.LimitSnapshot {
+		t.Helper()
+		home := t.TempDir()
+		meter := ""
+		if withMeter {
+			meter = fmt.Sprintf(`"cachedUsageUtilization": {"fetchedAtMs": %d, "accountUuid": "acct-1", "utilization": {"limits": [{"kind": "weekly_all", "percent": 60, "resets_at": "2027-01-06T15:00:00Z"}]}},`, ms(now.Add(-time.Minute)))
+		}
+		body := `{` + meter + `"oauthAccount": {"accountUuid": "acct-1", "organizationUuid": "org-1", "organizationType": "claude_max", "planDisplayName": "Ultra"}` + cache + `}`
+		if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var rows []model.LimitSnapshot
+		for _, r := range Collect(&sources.Env{Home: home, HashID: hash}) {
+			if r.Window == "resets" {
+				rows = append(rows, r)
+			}
+		}
+		return rows
+	}
+	record := func(acct string, holds bool, checked, valid time.Time) string {
+		return fmt.Sprintf(`, "unusedLimitResetStatusCache": {"accountUuid": %q, "holdsUnusedReset": %t, "checkedAt": %d, "validUntil": %d}`, acct, holds, ms(checked), ms(valid))
+	}
+	checked := now.Add(-2 * time.Hour)
+
+	// Held, expiring in a day: the stored time is the reset's own expiry.
+	for _, withMeter := range []bool{true, false} {
+		rows := collect(record("acct-1", true, checked, checked.Add(24*time.Hour)), withMeter)
+		if len(rows) != 1 {
+			t.Fatalf("meter %v: %d resets rows", withMeter, len(rows))
+		}
+		r := rows[0]
+		if r.Count == nil || *r.Count != 1 || r.Status != "some" || r.ResetsAt == nil || r.ResetsAt.Sub(checked.Add(24*time.Hour)).Abs() > time.Second ||
+			r.Acct != "a_acct-1" || r.Org != "a_org|org-1" || r.Plan != "Ultra" || r.AcctQ != model.AcctRecorded || r.UsedPercent != nil ||
+			r.ObservedAt.Sub(checked).Abs() > time.Second {
+			t.Fatalf("meter %v: held row %+v", withMeter, r)
+		}
+	}
+	// Held, no nearer expiry than Claude Code's own three days: no use-by time.
+	if rows := collect(record("acct-1", true, checked, checked.Add(72*time.Hour)), true); len(rows) != 1 || rows[0].ResetsAt != nil || *rows[0].Count != 1 {
+		t.Fatalf("three-day record: %+v", rows)
+	}
+	// None held: a row saying so, so the page drops the button.
+	if rows := collect(record("acct-1", false, checked, checked.Add(72*time.Hour)), true); len(rows) != 1 || *rows[0].Count != 0 || rows[0].Status != "" || rows[0].ResetsAt != nil {
+		t.Fatalf("none held: %+v", rows)
+	}
+	// Another account's record, a stale one, one from the future, an expired
+	// one, and no record: no row.
+	for name, cache := range map[string]string{
+		"other account": record("acct-2", true, checked, checked.Add(24*time.Hour)),
+		"stale":         record("acct-1", true, now.Add(-73*time.Hour), now.Add(time.Hour)),
+		"future":        record("acct-1", true, now.Add(time.Hour), now.Add(24*time.Hour)),
+		"expired":       record("acct-1", true, checked, now.Add(-time.Minute)),
+		"no answer":     `, "unusedLimitResetStatusCache": {"accountUuid": "acct-1", "checkedAt": 1, "validUntil": 2}`,
+		"none":          ``,
+	} {
+		if rows := collect(cache, true); len(rows) != 0 {
+			t.Fatalf("%s: %+v", name, rows)
+		}
+	}
+}

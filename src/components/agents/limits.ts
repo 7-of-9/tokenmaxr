@@ -13,7 +13,11 @@ export interface LimitRow {
   acct: string
   acctQ: string
   plan?: string
-  /** session (the 5-hour window), week, extra, plan, or another short token the tool used. */
+  /**
+   * session (the 5-hour window), week, extra, plan, or another short token the tool used. Two are not meters:
+   * resets (limit resets the account holds: count, kind in scope, first expiry in resetsAt) and credit (the API
+   * credit that comes with a plan: remaining and total, expiry in resetsAt).
+   */
   window: string
   /** A model the window is limited to, e.g. "Fable". */
   scope?: string
@@ -24,6 +28,13 @@ export interface LimitRow {
   detail?: string
   usedPercent?: number
   resetsAt?: string | null
+  /** window "resets": how many unused limit resets the account holds. */
+  count?: number
+  /** window "credit": what is left and what was granted, in the currency's minor units (cents). */
+  remaining?: number
+  total?: number
+  /** window "credit": ISO 4217 code, e.g. USD. */
+  currency?: string
   observedAt: string
   /** ok, full or disabled. Older collectors also wrote "paused" for any limit Claude did not lead with: ignored. */
   status?: string
@@ -31,7 +42,11 @@ export interface LimitRow {
   org?: string
   /** team, enterprise or personal: one Claude login can be a Team seat and a personal organisation, two accounts. */
   orgKind?: string
+  /** Who pays for the account (owner-only): a short code such as ACME; retired payers' accounts are winding down. */
+  payer?: Payer
 }
+
+export interface Payer { code: string; name: string; retired?: boolean; /** No payer named yet: the code is ???. */ unknown?: boolean }
 
 /** A source refused the owner's limits: 401 not signed in (or locked), 403 not the owner (or the wrong key). */
 export class LimitsDenied extends Error {
@@ -77,6 +92,34 @@ export interface Meter {
 
 export type AccountState = 'ready' | 'blocked' | 'unknown'
 
+/**
+ * Limit resets an account holds and has not used: the provider hands them out now and then, and one refills a limit
+ * when the owner chooses (Claude's limit resets, Codex's banked resets). One entry per kind.
+ */
+export interface HeldResets {
+  key: string
+  /** What it refills as the provider names it ("Full reset", "Weekly", "Fable"); '' when it gave no name. */
+  kind: string
+  count: number
+  /** The reader knows only that one or more is held, not how many (status "some": Claude Code's own record). */
+  atLeast: boolean
+  /** When the first of them expires; null when the provider gave no date. */
+  expiresAt: number | null
+  observedAt: number
+}
+
+/** The API credit that comes with a plan (Claude: a monthly credit on the linked Console organisation). */
+export interface ApiCredit {
+  key: string
+  /** Minor units (cents). */
+  remaining: number
+  total: number | null
+  currency: string
+  /** Unused credit lapses then; the next one is granted. */
+  expiresAt: number | null
+  observedAt: number
+}
+
 export interface Account {
   key: string
   /** Any reliably attributed snapshot can identify project usage, even without a quota. */
@@ -101,10 +144,67 @@ export interface Account {
   scoped: Meter[]
   /** Pay-as-you-go credits past the plan, when the tool reports them. */
   extra?: { enabled: boolean; detail: string }
+  /** Unused limit resets it holds, soonest expiry first; empty when none (or none reported). */
+  resets: HeldResets[]
+  /** Its plan's API credit, while it has not expired. */
+  credit?: ApiCredit
   observedAt: number
   state: AccountState
   /** Blocked: the window that blocks (the one that comes back last). */
   blockedBy?: Meter
+  /** Who pays for it, when the owner has said. */
+  payer?: Payer
+  /** The hashed account ('' when unknown): matches the account's usage, e.g. its live activity. */
+  acct: string
+}
+
+/** How hard an account is working right now (GET /api/limits/activity, refreshed every minute). */
+export interface AccountActivity {
+  provider: string
+  acct: string
+  /** Sessions with usage in the last ten minutes. */
+  sessions: number
+  tokensPerMin: number
+  lastActiveAt: string
+}
+
+export type ActivityLevel = 'asleep' | 'idling' | 'low' | 'medium' | 'redline'
+
+/**
+ * The activity gear's reading (ActivityGear.tsx): asleep (nothing for 30 minutes or more), idling (used in the last
+ * 30 minutes, nothing in the last ten), low (one session), medium (two or three), redline (four or more). `load`
+ * sets how fast the gear turns, 0 to 5: the session count, nudged up to most of a step by tokens per minute.
+ */
+export function activityReading(a: AccountActivity | undefined, now: number): { level: ActivityLevel; load: number; tip: string } {
+  const last = a ? Date.parse(a.lastActiveAt) : NaN
+  const ago = Number.isFinite(last) ? now - last : Infinity
+  if (!a || a.sessions === 0) {
+    const mins = Math.round(ago / 60_000)
+    const when = !Number.isFinite(ago) ? '' : mins < 60 ? `${Math.max(1, mins)} min ago` : `${Math.round(mins / 60)} h ago`
+    if (ago < 30 * 60_000) return { level: 'idling', load: 0.35, tip: `Idling · last used ${when}` }
+    return { level: 'asleep', load: 0, tip: when ? `Asleep · last used ${when}` : 'Asleep · not used in the last 6 hours' }
+  }
+  const s = a.sessions
+  const level: ActivityLevel = s >= 4 ? 'redline' : s >= 2 ? 'medium' : 'low'
+  const nudge = Math.min(0.9, Math.max(0, a.tokensPerMin / 40_000))
+  const rate = a.tokensPerMin >= 1000 ? `${Math.round(a.tokensPerMin / 1000)}k tokens/min` : `${a.tokensPerMin} tokens/min`
+  return { level, load: Math.min(5, s + nudge), tip: `${s} session${s === 1 ? '' : 's'} active · ${rate}${level === 'redline' ? ' · redline' : ''}` }
+}
+
+/** The key an activity gear reads its activity by ('' when the account is unknown). Test data keys by account. */
+export function activityKey(account: Account, mock = false): string {
+  const acct = account.acct || (mock ? account.key : '')
+  return acct ? `${account.provider}|${acct}` : ''
+}
+
+/** Test data for ?mock=1: the mock accounts spread across every level. */
+export function mockActivity(accounts: Account[], now: number): Map<string, AccountActivity> {
+  const patterns: [number, number, number][] = [[0, 0, 3 * 3_600_000], [3, 61_000, 0], [1, 18_000, 0], [5, 140_000, 0], [0, 0, 12 * 60_000], [2, 9_000, 0]]
+  return new Map(accounts.map((account, i) => {
+    const [sessions, tokensPerMin, ago] = patterns[i % patterns.length]
+    const key = activityKey(account, true)
+    return [key, { provider: account.provider, acct: key.slice(account.provider.length + 1), sessions, tokensPerMin, lastActiveAt: new Date(now - ago - 30_000).toISOString() }]
+  }))
 }
 
 function time(iso?: string | null): number | null {
@@ -161,6 +261,16 @@ function currentMeter(meter?: Meter): meter is Meter & { used: number } {
 /** Only a usable unscoped weekly reading belongs in the weekly capacity comparison. Zero is valid. */
 export function weeklyMeter(account: Account): (Meter & { used: number }) | undefined {
   return currentMeter(account.week) ? account.week : undefined
+}
+
+/**
+ * An account's model-scoped weekly windows (Claude's Fable week, owner direction 2026-11-28): each with a current
+ * reading, or lapsed (its reset has passed since the reading: the window is full again until a new one).
+ */
+export function scopedWeekMeters(account: Account): { meter: Meter; current: (Meter & { used: number }) | undefined }[] {
+  return account.scoped
+    .filter(m => m.window === 'week' && !!m.scope && (currentMeter(m) || m.lapsed))
+    .map(m => ({ meter: m, current: currentMeter(m) ? m : undefined }))
 }
 
 /** The share of the weekly quota still available, 0-100 (0 once the week is full). */
@@ -335,6 +445,63 @@ function newestRow(rows: LimitRow[]): LimitRow | undefined {
   return rows.reduce<LimitRow | undefined>((best, r) => (!best || (time(r.observedAt) ?? 0) > (time(best.observedAt) ?? 0) ? r : best), undefined)
 }
 
+/** Windows that are not meters: they never become a gauge or block an account. */
+const SIDE_WINDOWS = new Set(['plan', 'extra', 'resets', 'credit'])
+
+/** The newest reading of each kind of reset, leaving out kinds with none left and ones that have expired. */
+function heldResets(rows: LimitRow[], now: number): HeldResets[] {
+  const byKind = new Map<string, LimitRow>()
+  for (const row of rows) {
+    if (row.window !== 'resets') continue
+    const kind = (row.scope || '').trim()
+    const held = byKind.get(kind)
+    if (!held || (time(row.observedAt) ?? 0) > (time(held.observedAt) ?? 0)) byKind.set(kind, row)
+  }
+  return [...byKind]
+    .map(([kind, row]) => ({
+      key: row.id,
+      // Codex names its resets in detail ("Full reset"); a snapshot that sorts them by kind uses scope.
+      kind: kind || (row.detail || '').trim(),
+      atLeast: row.status === 'some',
+      count: typeof row.count === 'number' && Number.isInteger(row.count) && row.count > 0 ? row.count : 0,
+      expiresAt: time(row.resetsAt),
+      observedAt: time(row.observedAt) ?? 0,
+    }))
+    .filter((held) => held.count > 0 && (held.expiresAt === null || held.expiresAt > now))
+    .sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity) || a.kind.localeCompare(b.kind))
+}
+
+/** The newest API credit reading; none once it has expired (the next grant arrives with the next reading). */
+function apiCredit(rows: LimitRow[], now: number): ApiCredit | undefined {
+  const row = newestRow(rows.filter((r) => r.window === 'credit'))
+  if (!row || typeof row.remaining !== 'number' || !Number.isFinite(row.remaining) || row.remaining < 0) return undefined
+  const expiresAt = time(row.resetsAt)
+  if (expiresAt !== null && expiresAt <= now) return undefined
+  return {
+    key: row.id,
+    remaining: row.remaining,
+    total: typeof row.total === 'number' && Number.isFinite(row.total) && row.total >= row.remaining ? row.total : null,
+    currency: /^[A-Z]{3}$/.test(row.currency || '') ? row.currency as string : 'USD',
+    expiresAt,
+    observedAt: time(row.observedAt) ?? 0,
+  }
+}
+
+/** How many unused resets an account holds, over every kind. */
+export function resetCount(account: Account): number {
+  return account.resets.reduce((sum, held) => sum + held.count, 0)
+}
+
+/** Minor units as money: 19999 USD is $199.99; whole amounts drop the cents ($200). */
+export function money(minor: number, currency: string): string {
+  const whole = minor % 100 === 0
+  try {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency, minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: whole ? 0 : 2 }).format(minor / 100)
+  } catch {
+    return `${(minor / 100).toFixed(whole ? 0 : 2)} ${currency}`
+  }
+}
+
 function toAccount(rows: LimitRow[], now: number): Account {
   const head = newestRow(rows) as LimitRow
   // The identity comes from organisation-aware rows when there are any: an older collector's row attached to this
@@ -342,7 +509,7 @@ function toAccount(rows: LimitRow[], now: number): Account {
   const aware = rows.filter((r) => r.orgKind)
   const idRow = newestRow(aware) ?? head
   const email = (idRow.label || head.label || '').trim()
-  const metered = rows.filter((r) => r.window !== 'plan' && r.window !== 'extra' && r.status !== 'disabled').map((r) => toMeter(r, now))
+  const metered = rows.filter((r) => !SIDE_WINDOWS.has(r.window) && r.status !== 'disabled').map((r) => toMeter(r, now))
   const session = newest(metered.filter((m) => m.window === 'session' && !m.scope))
   const week = newest(metered.filter((m) => m.window === 'week' && !m.scope))
   // The newest reading per scoped window: two machines (or an older collector) may report the same one.
@@ -368,6 +535,7 @@ function toAccount(rows: LimitRow[], now: number): Account {
 
   return {
     key: groupKey(idRow),
+    acct: idRow.acct || head.acct || '',
     projectMeterId: rows.find(r => r.id === week?.key && ['recorded', 'session', 'timeline', 'bounded'].includes(r.acctQ))?.id ??
       newestRow(rows.filter(r => r.acct && ['recorded', 'session', 'timeline', 'bounded'].includes(r.acctQ)))?.id ?? head.id,
     provider: head.provider,
@@ -383,9 +551,12 @@ function toAccount(rows: LimitRow[], now: number): Account {
     week,
     scoped,
     extra: extraRow ? { enabled: extraRow.status !== 'disabled', detail: (extraRow.detail || '').trim() } : undefined,
+    resets: heldResets(rows, now),
+    credit: apiCredit(rows, now),
     observedAt: Math.max(...rows.map((r) => time(r.observedAt) ?? 0)),
     state,
     blockedBy,
+    payer: newestRow(rows.filter((r) => r.payer))?.payer,
   }
 }
 
@@ -607,6 +778,11 @@ export function mockLimits(now: number): LimitRow[] {
     row({ id: 'm6', provider: 'anthropic', source: 'claude-code', window: 'extra', label: 'work@example.org', status: 'disabled', detail: 'out of credits' }),
     // Used up when read three days ago; its reset passed an hour ago, so it is full again.
     row({ id: 'm18', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000f1', label: 'spare@example.com', plan: 'Max (20x)', usedPercent: 100, status: 'full', resetsAt: at(-1 * H), observedAt: at(-3 * D) }),
+    // Held resets and the plan's API credit: not meters, shown as tags beside the plan.
+    row({ id: 'm19', provider: 'anthropic', source: 'claude-code', window: 'resets', label: 'owner@example.com', plan: 'Max (20x)', count: 1, status: 'some' }),
+    row({ id: 'm20', provider: 'anthropic', source: 'claude-code', window: 'credit', label: 'owner@example.com', plan: 'Max (20x)', remaining: 8412, total: 10000, currency: 'USD', resetsAt: at(21 * D), status: undefined }),
+    row({ id: 'm21', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'Weekly', label: 'work@example.org', name: 'Example Org', count: 2, resetsAt: at(20 * H), status: undefined }),
+    row({ id: 'm22', provider: 'openai', source: 'codex', window: 'resets', detail: 'Full reset', label: 'owner@example.com', plan: 'Pro', count: 2, resetsAt: at(9 * D + 15 * H), status: undefined }),
     row({ id: 'm7', provider: 'openai', source: 'codex', window: 'session', label: 'owner@example.com', plan: 'Pro', usedPercent: 9, resetsAt: at(4 * H) }),
     row({ id: 'm8', provider: 'openai', source: 'codex', window: 'week', label: 'owner@example.com', plan: 'Pro', usedPercent: 37, resetsAt: at(5 * D) }),
     row({ id: 'm9', provider: 'openai', source: 'codex', window: 'week', label: 'side@example.net', plan: 'Plus', usedPercent: 88, resetsAt: at(-2 * D), observedAt: at(-9 * D) }),

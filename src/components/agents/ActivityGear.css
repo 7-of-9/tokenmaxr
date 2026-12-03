@@ -1,0 +1,108 @@
+/* The activity gear left of each account (ActivityGear.tsx): no gear when asleep, only rising Zs; then grey
+   ticking over, yellow, orange with flames, and red-hot in a blaze. Lengths inside the drawing are in its own units
+   (40 x 32), so it scales as one. */
+.limits-gear {
+  display: inline-block;
+  flex: none;
+  width: 32px;
+  height: 26px;
+  margin: 0 0 0 2px;
+  cursor: default;
+}
+
+.limits-gear svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.limits-gear--none { visibility: hidden; }
+.limits-gear-defs { position: absolute; }
+
+.limits-gear.is-idling { --gear-color: #6e7681; }
+.limits-gear.is-low { --gear-color: #e3b341; }
+.limits-gear.is-medium { --gear-color: #f0883e; }
+.limits-gear.is-redline { --gear-color: #ff3b1f; }
+
+.limits-gear__cog {
+  fill: var(--gear-color);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: limits-gear-spin var(--gear-spin) linear infinite;
+}
+
+/* A gear with flames is cut out of them by a dark outline (no glow, which would blur that edge). */
+.limits-gear.is-medium .limits-gear__cog,
+.limits-gear.is-redline .limits-gear__cog {
+  stroke: #0a0d0c;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+  paint-order: stroke;
+}
+
+.limits-gear.is-redline .limits-gear__cog {
+  animation: limits-gear-spin var(--gear-spin) linear infinite, limits-gear-hot 0.9s ease-in-out infinite;
+}
+
+.limits-gear__fire { filter: drop-shadow(0 0 1.6px rgba(255, 100, 30, 0.6)); }
+
+.limits-gear__lick {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: limits-gear-lick var(--d) ease-in infinite;
+}
+
+.limits-gear__ember { opacity: 0; animation: limits-gear-ember var(--d) ease-out infinite; }
+
+.limits-gear__smoke {
+  opacity: 0;
+  fill: #6e7681;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: limits-gear-smoke 2.2s ease-out infinite;
+}
+
+.limits-gear__z {
+  opacity: 0;
+  fill: #8b949e;
+  font-family: var(--gh-mono, ui-monospace, monospace);
+  font-weight: 700;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: limits-gear-snore 3s ease-out infinite;
+}
+
+.limits-gear__z.is-still { opacity: 0.8; animation: none; }
+
+@keyframes limits-gear-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes limits-gear-hot {
+  0%, 100% { fill: #ff3b1f; }
+  50% { fill: #ff7a45; }
+}
+
+@keyframes limits-gear-lick {
+  0% { opacity: 0; transform: translate(0, 0) scale(1); }
+  15% { opacity: 0.95; }
+  100% { opacity: 0; transform: translate(var(--dx), var(--rise)) scale(0.2, 0.5); }
+}
+
+@keyframes limits-gear-ember {
+  0% { opacity: 0; transform: translate(0, 0); }
+  10% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx), var(--rise)); }
+}
+
+@keyframes limits-gear-smoke {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.4); }
+  20% { opacity: 0.4; }
+  100% { opacity: 0; transform: translate(var(--dx), -9px) scale(2.2); }
+}
+
+@keyframes limits-gear-snore {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.5); }
+  20% { opacity: 1; }
+  100% { opacity: 0; transform: translate(12px, -18px) scale(1.45); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .limits-gear .limits-gear__cog { animation: none; }
+}

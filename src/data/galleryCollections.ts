@@ -19,6 +19,8 @@ export interface GalleryCollection {
   title: string
   subtitle?: string
   hideTitleBar?: boolean
+  /** Columns on a phone before the viewer pinches this gallery (default: the grid's own). */
+  phoneColumns?: number
   sortMediaByDate?: boolean
   description?: string
   schemaType?: string

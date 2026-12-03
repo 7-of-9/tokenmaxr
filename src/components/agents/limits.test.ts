@@ -1,6 +1,6 @@
 // Assertions for limits.ts. Run: node --experimental-strip-types src/components/agents/limits.test.ts
 import assert from 'node:assert/strict'
-import { accountName, accountTrackingKey, buildAccounts, countdown, countdownParts, initializeTracking, mockLimits, resetClock, sortByAvailability, parsePlanOverrides, parseTracking, resetSeverity, severityColor, trackedChoice, weeklyMeter, type Account, type LimitRow } from './limits.ts'
+import { activityReading, accountName, money, resetCount, accountTrackingKey, buildAccounts, countdown, countdownParts, initializeTracking, mockLimits, resetClock, sortByAvailability, parsePlanOverrides, parseTracking, resetSeverity, scopedWeekMeters, severityColor, trackedChoice, weeklyMeter, type Account, type LimitRow } from './limits.ts'
 
 const NOW = Date.parse('2026-10-01T12:00:00Z')
 const iso = (ms: number) => new Date(NOW + ms).toISOString()
@@ -104,6 +104,23 @@ const base = { acct: '', acctQ: 'unknown', observedAt: iso(-60_000), label: 'a@e
   const [a] = buildAccounts(rows, NOW)
   assert.equal(a.state, 'ready')
   assert.equal(a.scoped[0].full, true)
+}
+
+// The Fable week is shown on its own line: a current reading with its reset, or "reset passed" once it has.
+{
+  const rows: LimitRow[] = [
+    { ...base, id: '1', provider: 'anthropic', source: 'claude-code', window: 'week', usedPercent: 40, resetsAt: iso(90 * H) },
+    { ...base, id: '2', provider: 'anthropic', source: 'claude-code', window: 'week', scope: 'Fable', usedPercent: 70, resetsAt: iso(30 * H) },
+  ]
+  const [a] = buildAccounts(rows, NOW)
+  const [fable] = scopedWeekMeters(a)
+  assert.equal(fable.meter.scope, 'Fable')
+  assert.equal(fable.current?.used, 70)
+  assert.equal(fable.current?.resetsAt, NOW + 30 * H)
+  // Past its reset the Fable week is fully available again, with the next reset a week on.
+  const later = scopedWeekMeters(buildAccounts(rows, NOW + 31 * H)[0])[0].current
+  assert.equal(later?.used, 0)
+  assert.equal(later?.resetsAt, NOW + 30 * H + 7 * 24 * H)
 }
 
 // Plan-only accounts have no meter; internal tier codes are not plan names.
@@ -442,4 +459,79 @@ console.log('limits.test.ts: ok')
     acct('empty-soon', 100, 6, true), acct('most', 10, 120),
   ]).map((a) => a.key)
   assert.deepEqual(order, ['most', 'some', 'empty-soon', 'empty-late', 'none'])
+}
+
+// An account carries its payer from the owner's limits rows (owner direction 2026-11-24).
+{
+  const payer = { code: 'HLS', name: 'Helios', retired: true }
+  const [account] = buildAccounts([
+    { ...base, id: 'p'.repeat(32), provider: 'anthropic', source: 'claude-code', window: 'plan', plan: 'max', payer },
+    { ...base, id: 'q'.repeat(32), provider: 'anthropic', source: 'claude-code', window: 'week', usedPercent: 10, resetsAt: iso(H) },
+  ], NOW)
+  assert.deepEqual(account.payer, payer)
+}
+
+// Held limit resets and the plan's API credit are not meters: they never become a gauge or block an account
+// (owner direction 2026-12-03). The newest reading of each kind of reset counts; none left, or expired, is left out.
+{
+  const claude = { ...base, provider: 'anthropic' as const, source: 'claude-code' }
+  const [account] = buildAccounts([
+    { ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) },
+    { ...claude, id: 'b'.repeat(32), window: 'resets', scope: 'Weekly', count: 5, resetsAt: iso(9 * 24 * H), observedAt: iso(-2 * H) },
+    { ...claude, id: 'c'.repeat(32), window: 'resets', scope: 'Weekly', count: 2, resetsAt: iso(9 * 24 * H), observedAt: iso(-H) },
+    { ...claude, id: 'd'.repeat(32), window: 'resets', scope: 'Fable', count: 1, resetsAt: iso(2 * 24 * H) },
+    { ...claude, id: 'e'.repeat(32), window: 'resets', scope: 'Session', count: 0 },
+    { ...claude, id: 'f'.repeat(32), window: 'resets', scope: 'Full', count: 3, resetsAt: iso(-H) },
+    { ...claude, id: '1'.repeat(32), window: 'credit', remaining: 19999, total: 20000, currency: 'USD', resetsAt: iso(30 * 24 * H) },
+  ], NOW)
+  assert.deepEqual(account.resets.map((held) => [held.kind, held.count]), [['Fable', 1], ['Weekly', 2]])
+  assert.equal(resetCount(account), 3)
+  assert.deepEqual([account.credit?.remaining, account.credit?.total, account.credit?.currency], [19999, 20000, 'USD'])
+  assert.deepEqual([account.scoped.length, account.state, account.week?.used], [0, 'ready', 40])
+  assert.equal(money(19999, 'USD'), '$199.99')
+  assert.equal(money(20000, 'USD'), '$200')
+
+  // An expired credit, and a reading without an amount, show nothing.
+  const [lapsed] = buildAccounts([
+    { ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) },
+    { ...claude, id: '1'.repeat(32), window: 'credit', remaining: 500, total: 20000, resetsAt: iso(-H) },
+  ], NOW)
+  assert.equal(lapsed.credit, undefined)
+  assert.deepEqual(lapsed.resets, [])
+  // Codex names its resets in detail; Claude Code's own record only says that one or more is held.
+  const [codex] = buildAccounts([
+    { ...base, id: '2'.repeat(32), provider: 'openai', source: 'codex', label: 'owner@example.com', window: 'week', usedPercent: 5, resetsAt: iso(24 * H) },
+    { ...base, id: '3'.repeat(32), provider: 'openai', source: 'codex', label: 'owner@example.com', window: 'resets', detail: 'Full reset', count: 2, resetsAt: iso(9 * 24 * H) },
+  ], NOW)
+  assert.deepEqual(codex.resets.map((held) => [held.kind, held.count, held.atLeast, held.expiresAt]), [['Full reset', 2, false, NOW + 9 * 24 * H]])
+  const [some] = buildAccounts([
+    { ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) },
+    { ...claude, id: '4'.repeat(32), window: 'resets', count: 1, status: 'some', resetsAt: null },
+  ], NOW)
+  assert.deepEqual(some.resets.map((held) => [held.kind, held.count, held.atLeast, held.expiresAt]), [['', 1, true, null]])
+  assert.equal(some.state, buildAccounts([{ ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) }], NOW)[0].state)
+  const [bare] = buildAccounts([{ ...claude, id: '1'.repeat(32), window: 'credit' }], NOW)
+  assert.equal(bare.credit, undefined)
+
+  // The sample data has an account with both.
+  const sample = buildAccounts(mockLimits(NOW), NOW)
+  const owner = sample.find((a) => a.provider === 'anthropic' && a.email === 'owner@example.com')
+  assert.deepEqual([owner && resetCount(owner), owner?.credit?.remaining], [1, 8412])
+  assert.equal(resetCount(sample.find((a) => a.provider === 'openai' && a.email === 'owner@example.com') as (typeof sample)[number]), 2)
+}
+
+// Activity gear readings: asleep, idling, then the session count with a tokens-per-minute nudge.
+{
+  const act = (sessions: number, tokensPerMin: number, agoMs: number) => ({ provider: 'anthropic', acct: 'a', sessions, tokensPerMin, lastActiveAt: iso(-agoMs) })
+  assert.equal(activityReading(undefined, NOW).level, 'asleep')
+  assert.equal(activityReading(act(0, 0, 3 * H), NOW).tip, 'Asleep · last used 3 h ago')
+  assert.equal(activityReading(act(0, 0, 12 * 60_000), NOW).level, 'idling')
+  assert.equal(activityReading(act(0, 0, 12 * 60_000), NOW).tip, 'Idling · last used 12 min ago')
+  const one = activityReading(act(1, 18_000, 0), NOW)
+  assert.deepEqual([one.level, one.tip], ['low', '1 session active · 18k tokens/min'])
+  assert.ok(one.load > 1 && one.load < 2)
+  assert.equal(activityReading(act(3, 0, 0), NOW).level, 'medium')
+  const red = activityReading(act(5, 140_000, 0), NOW)
+  assert.deepEqual([red.level, red.load], ['redline', 5])
+  assert.ok(red.tip.endsWith('· redline'))
 }

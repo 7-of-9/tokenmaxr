@@ -322,6 +322,14 @@ type claudeFile struct {
 			} `json:"limits"`
 		} `json:"utilization"`
 	} `json:"cachedUsageUtilization"`
+	// Resets is Claude Code's own record of whether the account holds an
+	// unused limit reset (times in milliseconds).
+	Resets *struct {
+		AccountUUID      string `json:"accountUuid"`
+		HoldsUnusedReset *bool  `json:"holdsUnusedReset"`
+		CheckedAt        int64  `json:"checkedAt"`
+		ValidUntil       int64  `json:"validUntil"`
+	} `json:"unusedLimitResetStatusCache"`
 }
 
 type claudeWin struct {
@@ -525,8 +533,9 @@ func claudeLimits(env *sources.Env) ([]model.LimitSnapshot, *claudeLogin) {
 			}
 		}
 	}
+	held := claudeHeldReset(env, &f, login, switched)
 	if f.Cache == nil {
-		return nil, login
+		return held, login
 	}
 	uuid := f.Cache.AccountUUID
 	if uuid == "" && f.OAuth != nil {
@@ -557,7 +566,7 @@ func claudeLimits(env *sources.Env) ([]model.LimitSnapshot, *claudeLogin) {
 		// read (a Team seat and the same person's personal organisation
 		// share an account): it is the other organisation's until Claude
 		// Code reads it again. The plan row stands in until then.
-		return nil, login
+		return held, login
 	}
 	u := f.Cache.Utilization
 	var out []model.LimitSnapshot
@@ -619,7 +628,57 @@ func claudeLimits(env *sources.Env) ([]model.LimitSnapshot, *claudeLogin) {
 		}
 		add("extra", "", detail, status, u.Extra.Utilization, true, nil)
 	}
-	return out, login
+	return append(out, held...), login
+}
+
+// claudeResetCheckKeep is how long Claude Code itself trusts its record of an
+// unused limit reset.
+const claudeResetCheckKeep = 72 * time.Hour
+
+// claudeHeldReset is the signed-in account's unused limit reset as Claude
+// Code recorded it (unusedLimitResetStatusCache): only whether one is held,
+// not how many or of what kind, so the row is a count of 1 with the status
+// "some" (at least one), or 0 when Claude Code found none. Anthropic lists
+// the resets themselves to its own apps only, so this record, written when
+// Claude Code checks, is all a collector can read; with no record there is
+// no row. The record is used as Claude Code uses it: for the login's own
+// account, while the check is under three days old and still valid.
+func claudeHeldReset(env *sources.Env, f *claudeFile, login *claudeLogin, switched time.Time) []model.LimitSnapshot {
+	c := f.Resets
+	if c == nil || c.HoldsUnusedReset == nil || login == nil || login.acct == "" || c.AccountUUID == "" || c.AccountUUID != f.OAuth.AccountUUID {
+		return nil
+	}
+	checked, valid, now := unixAuto(c.CheckedAt), unixAuto(c.ValidUntil), time.Now().UTC()
+	if checked.IsZero() || checked.After(now) || now.Sub(checked) >= claudeResetCheckKeep || !valid.After(now) {
+		return nil
+	}
+	if !switched.IsZero() && checked.Before(switched) {
+		return nil // checked under the account's other organisation
+	}
+	row := model.LimitSnapshot{
+		ID:         orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, login.acct, login.org, "resets", ""),
+		Provider:   model.ProviderAnthropic,
+		Source:     model.SourceClaudeCode,
+		Acct:       login.acct,
+		AcctQ:      model.AcctRecorded,
+		Plan:       login.plan,
+		Window:     "resets",
+		Name:       login.name,
+		Org:        login.org,
+		OrgKind:    login.orgKind,
+		ObservedAt: checked.Truncate(time.Second),
+	}
+	n := 0
+	if *c.HoldsUnusedReset {
+		n, row.Status = 1, "some"
+		// Claude Code stores the earlier of "three days after the check"
+		// and the reset's own expiry: an earlier time is the expiry.
+		if valid.Before(checked.Add(claudeResetCheckKeep - time.Minute)) {
+			row.ResetsAt = &valid
+		}
+	}
+	row.Count = &n
+	return []model.LimitSnapshot{row}
 }
 
 // --- Codex: newest rate_limits in each rollout ---
@@ -636,6 +695,13 @@ type codexRates struct {
 	Primary   *codexWin `json:"primary"`
 	Secondary *codexWin `json:"secondary"`
 	PlanType  *string   `json:"plan_type"`
+	// ResetCredits is written only by the collector's own reading
+	// (accountusage.CodexResets): the account's unused limit resets.
+	ResetCredits *struct {
+		Available      int    `json:"available"`
+		FirstExpiresAt int64  `json:"first_expires_at"`
+		Title          string `json:"title"`
+	} `json:"reset_credits"`
 }
 
 type codexWin struct {
@@ -819,6 +885,29 @@ func codexFile(env *sources.Env, path string) []model.LimitSnapshot {
 	}
 	add("primary", rl.Primary)
 	add("secondary", rl.Secondary)
+	// The account's unused limit resets, from the collector's own reading
+	// only: a "resets" row, sent with none left too, so a used reset shows.
+	if rc := rl.ResetCredits; rc != nil && q == model.AcctRecorded && rc.Available >= 0 {
+		n := min(rc.Available, 999)
+		var expires *time.Time
+		if t := unixAuto(rc.FirstExpiresAt); n > 0 && !t.IsZero() {
+			expires = &t
+		}
+		out = append(out, model.LimitSnapshot{
+			ID:          snapshotID(model.ProviderOpenAI, model.SourceCodex, acct, "resets", ""),
+			QuotaSource: quotaSource,
+			Provider:    model.ProviderOpenAI,
+			Source:      model.SourceCodex,
+			Acct:        acct,
+			AcctQ:       q,
+			Plan:        plan,
+			Window:      "resets",
+			Detail:      sanitize(rc.Title),
+			Count:       &n,
+			ResetsAt:    expires,
+			ObservedAt:  foundTS,
+		})
+	}
 	return out
 }
 

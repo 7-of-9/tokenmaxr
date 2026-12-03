@@ -1,12 +1,13 @@
 import React, { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import LoadingIndicator from '../LoadingIndicator'
-import { accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, mockLimits, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
+import { money, resetCount, activityKey, activityReading, mockActivity, type AccountActivity, accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, mockLimits, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, scopedWeekMeters, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
 import TokensShell from './TokensShell'
 import AuthGate from './AuthGate'
 import { LOCAL_PREFS, useTokensSite, type SitePrefs } from './site'
 import { useUsageSource } from './source'
 import AccountProjects, { type ProjectExpansionProps } from './AccountProjects'
+import ActivityGear, { ActivityGearDefs } from './ActivityGear'
 import { useProjectUsage } from './projectUsageStore'
 import './agents-base.css'
 import './LimitsPage.css'
@@ -71,6 +72,40 @@ function useNow(): number {
     return () => window.clearInterval(timer)
   }, [])
   return now
+}
+
+/**
+ * How hard each account is working (GET /api/limits/activity), read with the limits every minute. Undefined while
+ * unknown, or where the source has none or it fails: the activity gears then stay off rather than read "asleep".
+ */
+function useActivity(mock: boolean, accounts: Account[], reloadKey: number, authKey: string) {
+  const source = useUsageSource()
+  const [activity, setActivity] = useState<Map<string, AccountActivity>>()
+  const mockKeys = mock ? accounts.map(a => a.key).join('\n') : ''
+  const mockAccounts = useRef(accounts)
+  mockAccounts.current = accounts
+  useEffect(() => {
+    const index = (list: AccountActivity[]) => new Map(list.map(a => [`${a.provider}|${a.acct}`, a]))
+    if (mock) {
+      setActivity(mockKeys ? mockActivity(mockAccounts.current, Date.now()) : undefined)
+      return
+    }
+    const fetchActivity = source.fetchActivity
+    if (!fetchActivity) return setActivity(undefined)
+    let cancelled = false
+    const controller = new AbortController()
+    const read = () => fetchActivity(AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]))
+      .then(list => { if (!cancelled) setActivity(index(list)) })
+      .catch(() => { if (!cancelled) setActivity(undefined) })
+    read()
+    const timer = window.setInterval(read, REFRESH_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      controller.abort()
+    }
+  }, [mock, mockKeys, reloadKey, authKey, source])
+  return activity
 }
 
 /** The owner's limits from the page's source (d0m1.com: GET /api/limits; GitHub Pages: the decrypted owner files). */
@@ -138,20 +173,46 @@ const FULL_DATE = new Intl.DateTimeFormat('en-GB', {
 const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 /** Source percentages are used; the gauge deliberately shows the quota still available. */
-function WeeklyBar({ meter, label }: { meter: Meter & { used: number }; label: string }) {
+function WeeklyBar({ meter, label, quota = 'weekly quota', color, trailing }: { meter: Meter & { used: number }; label: string; quota?: string; color?: string; trailing?: React.ReactNode }) {
   const available = availablePercent(meter)
   const percent = Math.round(available)
-  const style = { '--meter-color': severityColor(1 - available / 100) } as CSSProperties
+  const style = { '--meter-color': color ?? severityColor(1 - available / 100) } as CSSProperties
   return (
-    <div className="limits-bar" style={style} title={`${percent}% of the weekly quota available`}>
+    <div className={`limits-bar${trailing !== undefined ? ' has-trailing' : ''}`} style={style} title={`${percent}% of the ${quota} available`}>
       <span className="limits-bar__pct">{percent}<span>%</span></span>
       {/* No bar at 0%: an empty bar is noise (owner direction 2026-10-11). */}
-      {percent > 0 ? <div className="limits-bar__track" role="progressbar" aria-label={`${label}: weekly quota available`}
+      {percent > 0 ? <div className="limits-bar__track" role="progressbar" aria-label={`${label}: ${quota} available`}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={`${percent}% available`}>
         <span className="limits-bar__fill" style={{ width: `${available}%` }} />
       </div> : <span aria-hidden="true" />}
+      {trailing}
     </div>
   )
+}
+
+/**
+ * A model-scoped week (Claude's Fable week) as a small purple battery right of the weekly gauge, filled by what is
+ * left: no words or numbers, the figure on hover (owner direction 2026-11-29). Used up: red and empty. Its reset
+ * is named only when it differs from the week's. A Claude account without one keeps the space, so gauges align.
+ */
+function ScopeBattery({ account, week }: { account: Account; week?: Meter }) {
+  const [entry] = scopedWeekMeters(account)
+  if (!entry) return <span className="limits-battery limits-battery--none" aria-hidden="true" />
+  const left = entry.current ? Math.round(availablePercent(entry.current)) : 100
+  const resetsAt = entry.current?.resetsAt
+  const differs = resetsAt != null && week?.resetsAt != null && Math.abs(resetsAt - week.resetsAt) > 3_600_000
+  const tip = `${entry.meter.scope} · ${left === 0 ? 'used up' : `${left}% left`} this week${differs ? ` · resets ${RESET_DATE.format(new Date(Math.round(resetsAt / 60_000) * 60_000))}` : ''}`
+  return (
+    <span className={`limits-battery${left === 0 ? ' is-empty' : ''}`} title={tip} role="img" aria-label={tip}>
+      <span className="limits-battery__level" style={{ width: `${left}%` }} />
+    </span>
+  )
+}
+
+/** The account's activity gear; hidden (space kept) while its activity is unknown. */
+function AccountActivityGear({ account, activity, now, mock }: { account: Account; activity?: Map<string, AccountActivity>; now: number; mock: boolean }) {
+  const key = activityKey(account, mock)
+  return <ActivityGear reading={activity && key ? activityReading(activity.get(key), now) : undefined} />
 }
 
 function ResetCountdown({ meter, now }: { meter: Meter; now: number }) {
@@ -194,6 +255,72 @@ function OrgName({ account }: { account: Account }) {
   return account.org && named ? <span className="limits-line__org">{account.org}</span> : null
 }
 
+/** Who pays, as a short tag; a retired payer's account is struck through (owner direction 2026-11-24). */
+function PayerTag({ account }: { account: Account }) {
+  const payer = account.payer
+  if (!payer) return null
+  const title = payer.unknown ? 'Payer not set' : `Paid by ${payer.name}${payer.retired ? ' (ending)' : ''}`
+  return <span className={`limits-payer${payer.retired ? ' is-retired' : ''}${payer.unknown ? ' is-unknown' : ''}`} title={title}>{payer.code}</span>
+}
+
+const DAY_MONTH = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' })
+
+/** Where a provider's resets are used. A link cannot choose the account: the page acts for whoever is signed in. */
+const RESET_PAGE: Partial<Record<Account['provider'], { url: string; site: string }>> = {
+  anthropic: { url: 'https://claude.ai/settings/usage', site: 'claude.ai' },
+  openai: { url: 'https://chatgpt.com/codex/settings/usage', site: 'chatgpt.com' },
+}
+
+/**
+ * Limit resets the account holds and has not used (owner direction 2026-12-03): a square button at the right end of
+ * the line, beside the gauge, that opens the provider's usage page in a new tab, where a reset is used. It is never
+ * clipped; the first use-by date before it is a note that drops out whole when the line is short. Amber in the last
+ * two days; each kind and its own date on hover.
+ */
+function ResetsTag({ account, now }: { account: Account; now: number }) {
+  const count = resetCount(account)
+  if (count === 0) return null
+  const first = account.resets[0].expiresAt
+  // Claude Code records only that a reset is held, not how many: "1+".
+  const atLeast = account.resets.some(held => held.atLeast)
+  const kinds = account.resets.map(held => [
+    held.atLeast ? 'Claude Code reports an unused reset, not how many or of which kind' : `${held.count} ${held.kind || 'limit reset'}`,
+    held.expiresAt !== null ? `use by ${RESET_DATE.format(new Date(held.expiresAt))}` : '',
+  ].filter(Boolean).join(', ')).join(' · ')
+  const page = RESET_PAGE[account.provider]
+  const tip = [
+    atLeast ? `at least ${count} limit reset${count === 1 ? '' : 's'} available` : `${count} limit reset${count === 1 ? '' : 's'} available`,
+    kinds,
+    page ? `opens ${page.site}: be signed in there as ${account.email || 'this account'} to use one` : '',
+  ].filter(Boolean).join(' · ')
+  const soon = first !== null && first - now < 2 * 86_400_000 ? ' is-soon' : ''
+  const body = <>
+    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" /></svg>
+    <strong>{count}{atLeast ? '+' : ''}</strong> reset{count === 1 && !atLeast ? '' : 's'}
+  </>
+  // The button comes first so that, drawn right to left, it is the date that drops out when both do not fit.
+  return <span className="limits-resets-group">
+    {page
+      ? <a className={`limits-resets${soon}`} href={page.url} target="_blank" rel="noreferrer noopener" title={tip} aria-label={tip}>{body}</a>
+      : <span className={`limits-resets${soon}`} title={tip} role="img" aria-label={tip}>{body}</span>}
+    {first !== null && <span className={`limits-resets-by${soon}`} title={tip} aria-hidden="true">use by {DAY_MONTH.format(new Date(first))}</span>}
+  </span>
+}
+
+/** The plan's API credit: what is left, with the grant and its expiry on hover (owner direction 2026-12-03). */
+function CreditTag({ account }: { account: Account }) {
+  const credit = account.credit
+  if (!credit) return null
+  const left = money(credit.remaining, credit.currency)
+  const tip = [
+    `API credit · ${left}${credit.total !== null ? ` of ${money(credit.total, credit.currency)}` : ''} left`,
+    credit.expiresAt !== null ? `expires ${RESET_DATE.format(new Date(credit.expiresAt))}` : '',
+  ].filter(Boolean).join(' · ')
+  return <span className={`limits-credit${credit.remaining === 0 ? ' is-spent' : ''}`} title={tip} role="img" aria-label={tip}><span>API</span>{left}</span>
+}
+
+const emailClass = (account: Account) => `limits-line__email${account.payer?.retired ? ' is-retired' : ''}`
+
 /** A click anywhere on a row that is not a control opens or closes its projects (owner direction 2026-11-02). */
 function rowToggle(onToggle: () => void) {
   return (event: React.MouseEvent<HTMLElement>) => {
@@ -232,9 +359,12 @@ function AccountLine({ account, now, onTrack, expansion }: { account: Account; n
         <div className="limits-line__who">
         <span className="limits-track">
           <input type="checkbox" checked onChange={() => onTrack(account, false)} aria-label={`Track ${account.tool} ${account.label ? accountName(account) : 'unknown account'}`} />
-          <span className="limits-line__email" title={accountName(account)}>{account.email || 'Unknown account'}</span>
+          <AccountActivityGear account={account} activity={expansion.activity} now={now} mock={expansion.mock} />
+          <span className={emailClass(account)} title={accountName(account)}>{account.email || 'Unknown account'}</span>
         </span>
+        <PayerTag account={account} />
         <span className="limits-plan">{account.plan || 'Plan unavailable'}</span>
+        <CreditTag account={account} />
         <OrgName account={account} />
         <span className={`limits-reading${oldReading ? ' is-old' : ''}`} title={`Reading from ${FULL_DATE.format(new Date(observedAt))}`}>
           read {ago(observedAt, now)}
@@ -243,9 +373,10 @@ function AccountLine({ account, now, onTrack, expansion }: { account: Account; n
           reset {RESET_DATE.format(new Date(Math.round(week.passedAt / 60_000) * 60_000))} · full
         </span>}
         {week?.detail && <span className="limits-line__detail">{week.detail}</span>}
+        <ResetsTag account={account} now={now} />
       </div>
       {week ? <>
-        <WeeklyBar meter={week} label={accountName(account)} />
+        <WeeklyBar meter={week} label={accountName(account)} trailing={account.provider === 'anthropic' ? <ScopeBattery account={account} week={week} /> : undefined} />
         <LimitedFor meter={account.blockedBy?.window === 'session' ? account.blockedBy : undefined} now={now} />
         <ResetCountdown meter={week} now={now} />
       </> : <div className="limits-no-reading">{account.week?.lapsed ? 'Reset passed · awaiting a new reading' : 'No weekly reading available'}</div>}
@@ -273,7 +404,7 @@ function ProviderBox({ tool, accounts, now, onTrack, expansion }: { tool: string
   )
 }
 
-function OtherAccountLine({ account, onTrack, expansion }: { account: Account; onTrack: (account: Account, tracked: boolean) => void; expansion: ProjectExpansionProps }) {
+function OtherAccountLine({ account, now, onTrack, expansion }: { account: Account; now: number; onTrack: (account: Account, tracked: boolean) => void; expansion: ProjectExpansionProps }) {
   const [expanded, setExpanded] = useState(false)
   const panelId = useId()
   const supportsProjects = expansion.usage.supported
@@ -283,10 +414,13 @@ function OtherAccountLine({ account, onTrack, expansion }: { account: Account; o
       <span className="limits-track">
         <input type="checkbox" checked={false} onChange={() => onTrack(account, true)} aria-label={`Track ${account.tool} ${account.label ? accountName(account) : 'unknown account'}`} />
         <span className="limits-unmetered__tool">{account.tool}</span>
-        <span className="limits-line__email" title={accountName(account)}>{account.email || 'Unknown account'}</span>
+        <span className={emailClass(account)} title={accountName(account)}>{account.email || 'Unknown account'}</span>
       </span>
+      <PayerTag account={account} />
       <span className="limits-plan">{account.plan || 'Plan unavailable'}</span>
+      <CreditTag account={account} />
       <OrgName account={account} />
+      <ResetsTag account={account} now={now} />
       <span className="limits-unmetered__reason">{weeklyMeter(account) ? 'Not tracked' : account.week?.lapsed ? 'Awaiting a new reading' : 'No weekly reading'}</span>
     </div>
     {supportsProjects && expanded && <div id={panelId} className="limits-projects" role="region" aria-label={`Project usage for ${accountName(account)}`}>
@@ -295,13 +429,13 @@ function OtherAccountLine({ account, onTrack, expansion }: { account: Account; o
   </li>
 }
 
-function OtherAccounts({ accounts, onTrack, expansion }: { accounts: Account[]; onTrack: (account: Account, tracked: boolean) => void; expansion: ProjectExpansionProps }) {
+function OtherAccounts({ accounts, now, onTrack, expansion }: { accounts: Account[]; now: number; onTrack: (account: Account, tracked: boolean) => void; expansion: ProjectExpansionProps }) {
   return (
     <details className="limits-unmetered">
       <summary>Other <span className="limits-unmetered__count">{accounts.length}</span></summary>
       <p className="limits-unmetered__hint">Tick an account to track it above.</p>
       <ul className="limits-lines">
-        {accounts.map(account => <OtherAccountLine key={account.key} account={account} onTrack={onTrack} expansion={expansion} />)}
+        {accounts.map(account => <OtherAccountLine key={account.key} account={account} now={now} onTrack={onTrack} expansion={expansion} />)}
       </ul>
     </details>
   )
@@ -322,7 +456,8 @@ const LimitsPage = () => {
   const accounts = useMemo(() => (items ? buildAccounts(items, now, planLabels) : []), [items, now, planLabels])
   const { choices, setTracked, saveFailed } = useTracking(accounts, mock, prefs)
   const usage = useProjectUsage(accounts, mock, reloadKey, owner.key)
-  const expansion: ProjectExpansionProps = { mock, usage }
+  const activity = useActivity(mock, accounts, reloadKey, owner.key)
+  const expansion: ProjectExpansionProps = { mock, usage, activity }
   const isTracked = (account: Account) => trackedChoice(choices, account)
   const tracked = accounts.filter(isTracked)
   const other = accounts.filter(account => !isTracked(account))
@@ -351,6 +486,7 @@ const LimitsPage = () => {
           Test data: every account on this page is synthetic, for previewing the layout. None of it is real.
         </div>
       )}
+      <ActivityGearDefs />
 
       <div className={`${site.sheet ? 'agents-panel ' : ''}agents-sheet`}>
         <div className="agents-sheet__scroll">
@@ -385,7 +521,7 @@ const LimitsPage = () => {
                 </div>
               )}
               {accounts.length > 0 && tracked.length === 0 && <p className="limits-sub">Choose accounts from Other to track their weekly quota.</p>}
-              {other.length > 0 && <OtherAccounts accounts={other} onTrack={setTracked} expansion={expansion} />}
+              {other.length > 0 && <OtherAccounts accounts={other} now={now} onTrack={setTracked} expansion={expansion} />}
             </>
           )}
 

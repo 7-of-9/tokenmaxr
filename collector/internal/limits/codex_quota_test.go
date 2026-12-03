@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func TestCodexQuotaFileMatchesRolloutMeter(t *testing.T) {
 	refreshed := time.Date(2026, 10, 4, 6, 0, 0, 0, time.UTC)
 	raw := json.RawMessage(`{"accountId":"user-acct","rateLimits":{"limitId":"codex","limitName":null,"planType":"pro",` +
 		`"primary":{"usedPercent":25,"windowDurationMins":10080,"resetsAt":1791590602},"secondary":null}}`)
-	body, err := accountusage.CodexRollout(raw, refreshed)
+	body, err := accountusage.CodexRollout(raw, refreshed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func TestCodexQuotaFileMatchesRolloutMeter(t *testing.T) {
 
 func TestCodexRolloutRejectsEmptyAnswers(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"rateLimits":null}`, `{"accountId":"a","rateLimits":{"primary":null,"secondary":null}}`, `{"rateLimits":{"primary":{"usedPercent":1,"windowDurationMins":10080}}}`, `{"accountId":"","rateLimits":{"primary":{"usedPercent":1,"windowDurationMins":10080}}}`, `not json`} {
-		if _, err := accountusage.CodexRollout(json.RawMessage(raw), time.Now()); err == nil {
+		if _, err := accountusage.CodexRollout(json.RawMessage(raw), time.Now(), nil); err == nil {
 			t.Errorf("CodexRollout(%s) accepted an answer without a meter", raw)
 		}
 	}
@@ -160,5 +161,87 @@ func TestCodexQuotaAfterLoginSwitchIgnoresThreadCreator(t *testing.T) {
 	env.CodexQuota = p
 	if got := codexFile(env, p); len(got) != 1 || got[0].Acct != "a_old" || got[0].AcctQ != model.AcctRecorded {
 		t.Fatalf("API identity: %+v", got)
+	}
+}
+
+// The account's unused limit resets come only from the collector's own
+// reading: one "resets" row with the count, the first expiry and Codex's own
+// name for them; none left is sent as 0; an older Codex sends no row.
+func TestCodexResetsRow(t *testing.T) {
+	now := time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)
+	meter := `"accountId":"user-acct","rateLimits":{"limitId":"codex","limitName":null,"planType":"pro",` +
+		`"primary":{"usedPercent":25,"windowDurationMins":10080,"resetsAt":1797590602},"secondary":null}`
+	hash := func(provider, nativeID string) string { return "a_user" }
+	resets := func(answer string, prev *accountusage.CodexResets) (*model.LimitSnapshot, []byte) {
+		t.Helper()
+		body, err := accountusage.CodexRollout(json.RawMessage(answer), now, prev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quota := filepath.Join(t.TempDir(), "codex-rate-limits.jsonl")
+		if err := os.WriteFile(quota, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var found *model.LimitSnapshot
+		for _, row := range Collect(&sources.Env{Home: t.TempDir(), HashID: hash, CodexQuota: quota}) {
+			if row.Window == "resets" {
+				if found != nil {
+					t.Fatalf("two resets rows for one account")
+				}
+				r := row
+				found = &r
+			}
+		}
+		return found, body
+	}
+
+	// With details: two available (one already used is not counted), the
+	// earlier expiry wins.
+	full := `{` + meter + `,"rateLimitResetCredits":{"availableCount":2,"credits":[` +
+		`{"id":"c1","resetType":"codexRateLimits","status":"available","grantedAt":1796000000,"expiresAt":1798264690,"title":"Full reset","description":"x"},` +
+		`{"id":"c2","resetType":"codexRateLimits","status":"available","grantedAt":1796000000,"expiresAt":1797114369,"title":"Full reset","description":"x"},` +
+		`{"id":"c3","resetType":"codexRateLimits","status":"redeemed","grantedAt":1796000000,"expiresAt":1796500000,"title":"Full reset","description":"x"}]}}`
+	row, body := resets(full, nil)
+	if row == nil || row.Count == nil || *row.Count != 2 || row.Detail != "Full reset" || row.ResetsAt == nil ||
+		row.ResetsAt.Unix() != 1797114369 || row.QuotaSource != "account-api" || row.AcctQ != model.AcctRecorded ||
+		row.Acct != "a_user" || row.UsedPercent != nil || !row.ObservedAt.Equal(now) {
+		t.Fatalf("resets row: %+v", row)
+	}
+	var kept accountusage.CodexResets
+	for _, line := range strings.Split(string(body), "\n") {
+		var l struct {
+			Payload struct {
+				RateLimits *struct {
+					Resets *accountusage.CodexResets `json:"reset_credits"`
+				} `json:"rate_limits"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(line), &l) == nil && l.Payload.RateLimits != nil && l.Payload.RateLimits.Resets != nil {
+			kept = *l.Payload.RateLimits.Resets
+		}
+	}
+	if kept.Available != 2 || kept.FirstExpiresAt != 1797114369 || kept.DetailsAt != now.Unix() {
+		t.Fatalf("kept in the file: %+v", kept)
+	}
+
+	// Count only, unchanged: the last details stand.
+	countOnly := `{` + meter + `,"rateLimitResetCredits":{"availableCount":2,"credits":null}}`
+	if row, _ = resets(countOnly, &kept); row == nil || *row.Count != 2 || row.ResetsAt == nil || row.ResetsAt.Unix() != 1797114369 || row.Detail != "Full reset" {
+		t.Fatalf("count-only reading lost the details: %+v", row)
+	}
+	// Count only, changed: the old expiry may be the used reset's, so it goes.
+	if row, _ = resets(`{`+meter+`,"rateLimitResetCredits":{"availableCount":1,"credits":null}}`, &kept); row == nil || *row.Count != 1 || row.ResetsAt != nil {
+		t.Fatalf("a changed count kept the old expiry: %+v", row)
+	}
+	// None left is a row too, so the page drops the button.
+	if row, _ = resets(`{`+meter+`,"rateLimitResetCredits":{"availableCount":0,"credits":[]}}`, &kept); row == nil || *row.Count != 0 || row.ResetsAt != nil {
+		t.Fatalf("none left: %+v", row)
+	}
+	// A Codex that does not report resets: no row at all.
+	if row, _ = resets(`{`+meter+`}`, nil); row != nil {
+		t.Fatalf("resets row without a count from Codex: %+v", row)
+	}
+	if row, _ = resets(`{`+meter+`,"rateLimitResetCredits":null}`, nil); row != nil {
+		t.Fatalf("resets row from a null answer: %+v", row)
 	}
 }

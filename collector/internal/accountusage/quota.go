@@ -14,12 +14,16 @@ package accountusage
 //   - Codex: `codex app-server`, `initialize` then `account/rateLimits/read`.
 //     The app server only returns the meter, so it is written in Codex's own
 //     rollout format to a collector-owned file that internal/limits also reads.
+//     The same answer counts the account's unused limit resets ("banked
+//     resets"); once an hour, and whenever the count changes, it is asked for
+//     their details too, for the first expiry.
 //
 // Provider stderr and RPC error bodies are discarded: they can contain
 // account details.
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -274,9 +278,18 @@ func RefreshCodex(ctx context.Context, userHome, codexHome, outPath string, now 
 	if err := s.enc.Encode(map[string]string{"method": "initialized"}); err != nil {
 		return fmt.Errorf("%s stopped", what)
 	}
-	raw, err := s.rpc(ctx, what, false, 2, "account/rateLimits/read", map[string]any{"excludeResetCreditDetails": true})
+	// The reset details are a separate lookup on Codex's side: asked for once
+	// an hour (owner direction 2026-12-03), and again when the count moves.
+	prev := readCodexResets(outPath, before.NativeID)
+	details := prev == nil || prev.DetailsAt == 0 || now.Sub(time.Unix(prev.DetailsAt, 0)) >= CodexResetDetailsEvery || prev.DetailsAt > now.Unix()
+	raw, err := s.rpc(ctx, what, false, 2, "account/rateLimits/read", map[string]any{"excludeResetCreditDetails": !details})
 	if err != nil {
 		return err
+	}
+	if n, known := codexResetCount(raw); !details && known && n != prev.Available {
+		if again, err := s.rpc(ctx, what, false, 3, "account/rateLimits/read", map[string]any{"excludeResetCreditDetails": false}); err == nil {
+			raw = again
+		}
 	}
 	var identity struct {
 		AccountID string `json:"accountId"`
@@ -285,11 +298,132 @@ func RefreshCodex(ctx context.Context, userHome, codexHome, outPath string, now 
 	if json.Unmarshal(raw, &identity) != nil || !ok || before.NativeID != after.NativeID || identity.AccountID != before.NativeID {
 		return errors.New("Codex quota account changed or did not match the response; retrying later")
 	}
-	body, err := CodexRollout(raw, now)
+	body, err := CodexRollout(raw, now, prev)
 	if err != nil {
 		return err
 	}
 	return writeAtomic(outPath, body)
+}
+
+// CodexResetDetailsEvery is how often the unused resets' details (their
+// expiry) are asked for; the count itself comes with every reading.
+const CodexResetDetailsEvery = time.Hour
+
+// CodexResets is what the collector-owned rollout says about the account's
+// unused limit resets, under rate_limits.reset_credits.
+type CodexResets struct {
+	Available int `json:"available"`
+	// FirstExpiresAt is when the first available reset expires, in Unix
+	// seconds; 0 when none expires or the details are not known.
+	FirstExpiresAt int64 `json:"first_expires_at,omitempty"`
+	// Title is Codex's own name for them when they all share one ("Full reset").
+	Title string `json:"title,omitempty"`
+	// DetailsAt is when the details were last read, in Unix seconds.
+	DetailsAt int64 `json:"details_at,omitempty"`
+}
+
+type codexResetCredits struct {
+	AvailableCount *int `json:"availableCount"`
+	// Credits is null when only the count was asked for.
+	Credits *[]struct {
+		Status    string  `json:"status"`
+		ExpiresAt *int64  `json:"expiresAt"`
+		Title     *string `json:"title"`
+	} `json:"credits"`
+}
+
+func codexResetSummary(raw json.RawMessage) *codexResetCredits {
+	var r struct {
+		Credits *codexResetCredits `json:"rateLimitResetCredits"`
+	}
+	if json.Unmarshal(raw, &r) != nil || r.Credits == nil || r.Credits.AvailableCount == nil || *r.Credits.AvailableCount < 0 {
+		return nil
+	}
+	return r.Credits
+}
+
+func codexResetCount(raw json.RawMessage) (int, bool) {
+	if c := codexResetSummary(raw); c != nil {
+		return *c.AvailableCount, true
+	}
+	return 0, false
+}
+
+// codexResets reads the unused resets out of an account/rateLimits/read
+// result. Without details in the answer, the last known ones (prev, same
+// account) stand while the count is unchanged. Nil when this Codex does not
+// report resets at all.
+func codexResets(raw json.RawMessage, now time.Time, prev *CodexResets) *CodexResets {
+	c := codexResetSummary(raw)
+	if c == nil {
+		return nil
+	}
+	out := &CodexResets{Available: *c.AvailableCount}
+	if out.Available > 999 {
+		out.Available = 999
+	}
+	if c.Credits == nil {
+		if prev != nil && prev.Available == out.Available {
+			out.FirstExpiresAt, out.Title, out.DetailsAt = prev.FirstExpiresAt, prev.Title, prev.DetailsAt
+		}
+		return out
+	}
+	out.DetailsAt = now.Unix()
+	titles := map[string]bool{}
+	for _, credit := range *c.Credits {
+		if credit.Status != "available" {
+			continue
+		}
+		if credit.ExpiresAt != nil && *credit.ExpiresAt > 0 && (out.FirstExpiresAt == 0 || *credit.ExpiresAt < out.FirstExpiresAt) {
+			out.FirstExpiresAt = *credit.ExpiresAt
+		}
+		if credit.Title != nil {
+			titles[*credit.Title] = true
+		}
+	}
+	if len(titles) == 1 {
+		for title := range titles {
+			if len(title) <= 40 {
+				out.Title = title
+			}
+		}
+	}
+	return out
+}
+
+// readCodexResets returns what the last collector-owned reading at path said
+// about account's resets; nil when there is none, or it was another account's.
+func readCodexResets(path, account string) *CodexResets {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > 1<<20 {
+		return nil
+	}
+	var creator string
+	var found *CodexResets
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		var l struct {
+			Type    string `json:"type"`
+			Payload struct {
+				CreatorAccountID string `json:"creator_account_id"`
+				RateLimits       *struct {
+					Resets *CodexResets `json:"reset_credits"`
+				} `json:"rate_limits"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &l) != nil {
+			continue
+		}
+		if l.Type == "session_meta" {
+			creator = l.Payload.CreatorAccountID
+		}
+		if l.Payload.RateLimits != nil && l.Payload.RateLimits.Resets != nil {
+			found = l.Payload.RateLimits.Resets
+		}
+	}
+	if account == "" || creator != account {
+		return nil
+	}
+	return found
 }
 
 type codexAppWindow struct {
@@ -318,7 +452,9 @@ func toRolloutWindow(w *codexAppWindow) *rolloutWindow {
 // CodexRollout converts an account/rateLimits/read result into rollout lines.
 // Only this collector-owned file's creator_account_id identifies the quota
 // account; a real session file's creator identifies the original thread owner.
-func CodexRollout(raw json.RawMessage, now time.Time) ([]byte, error) {
+// prev is what the last reading said about the same account's unused resets
+// (nil when unknown): see codexResets.
+func CodexRollout(raw json.RawMessage, now time.Time, prev *CodexResets) ([]byte, error) {
 	var r struct {
 		AccountID  *string `json:"accountId"`
 		RateLimits *struct {
@@ -346,6 +482,9 @@ func CodexRollout(raw json.RawMessage, now time.Time) ([]byte, error) {
 	rates := map[string]any{
 		"limit_id": r.RateLimits.LimitID, "limit_name": r.RateLimits.LimitName, "plan_type": r.RateLimits.PlanType,
 		"primary": primary, "secondary": secondary,
+	}
+	if resets := codexResets(raw, now, prev); resets != nil {
+		rates["reset_credits"] = resets
 	}
 	count := map[string]any{"timestamp": ts, "type": "event_msg", "payload": map[string]any{
 		"type": "token_count", "rate_limits": rates,

@@ -91,7 +91,7 @@
    gauge, the reset. */
 .limits-line {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 220px 10rem 22rem;
+  grid-template-columns: minmax(0, 1fr) 220px 9rem 17.5rem;
   align-items: center;
   gap: 8px 20px;
   padding: 11px 18px;
@@ -100,7 +100,7 @@
 
 /* A row with a projects toggle starts with it; the panel below it is indented
    under the same square with a rail from it. */
-.limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr) 220px 10rem 22rem; cursor: pointer; }
+.limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr) 220px 9rem 17.5rem; cursor: pointer; }
 
 /* The limited slot sits between the gauge and the reset; empty when the account is not limited. */
 .limits-limited { color: var(--lim-stop); font-size: 12px; white-space: nowrap; }
@@ -158,69 +158,121 @@
 .limits-toggle[aria-expanded="true"] .limits-toggle__v { transform: scaleY(0); }
 .limits-toggle:focus-visible { outline: 2px solid var(--lim-go); outline-offset: 2px; }
 
+/* An account's projects, under its row. No rules or rail: each line sits on the account row's own columns
+   (toggle, who, gauge, slot, reset), so names start under the tick box, shares under the gauge and tokens under
+   the reset time, the same for every account. */
 .limits-projects {
-  position: relative;
-  padding: 14px 20px 18px 60px;
-  border-top: 1px solid var(--ag-line);
+  --proj-cols: 26px minmax(0, 1fr) 220px 9rem 17.5rem;
+  --proj-gap: 20px;
+  --proj-indent: 46px;
+  --proj-tokens-col: 5;
+
+  padding: 2px 18px 12px;
   background: var(--gh-subtle);
 }
 
-.limits-projects::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 30px;
-  width: 2px;
-  background: var(--gh-border);
-}
-
-.limits-projects__head {
-  display: flex;
+.limits-projects__row {
+  display: grid;
+  grid-template-columns: var(--proj-cols);
   align-items: center;
-  gap: 8px 12px;
-  margin-bottom: 8px;
+  gap: 0 var(--proj-gap);
+  min-height: 30px;
   color: var(--gh-fg);
   font-size: 13px;
 }
 
-.limits-page .limits-projects__head h3 { margin: 0; font-size: 13px; font-weight: 600; }
-.limits-projects__total { margin-left: auto; font-family: var(--gh-mono); font-variant-numeric: tabular-nums; }
-.limits-projects__filter { display: flex; align-items: center; color: var(--gh-muted); }
-.limits-projects__head h3 + .limits-projects__filter { margin-left: auto; }
+.limits-projects__name { grid-column: 2; min-width: 0; overflow-wrap: anywhere; }
+
+/* The gauge's own columns (its percentage, its bar and, with a scoped week, the slot under its battery), sized by
+   the gauge's font so they line up with it. */
+.limits-projects__gauge {
+  display: grid;
+  grid-column: 3;
+
+  /* The battery's slot is kept for every account, so the bars are one length down the page. */
+  grid-template-columns: 4ch minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--gh-mono);
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* No rules between lines: the line under the pointer is tinted instead, to read across it. */
+.limits-projects__table .limits-projects__row { margin-inline: -8px; padding-inline: 8px; border-radius: 6px; }
+.limits-projects__table .limits-projects__row:hover { background: rgba(255, 255, 255, 0.035); }
+.limits-projects__pct { grid-column: 1; font-size: 13px; text-align: right; white-space: nowrap; }
+.limits-projects__bar { grid-column: 2; overflow: hidden; height: 4px; border-radius: 2px; }
+.limits-projects__bar > span { display: block; min-width: 2px; height: 100%; border-radius: 2px; background: rgba(139, 148, 158, 0.55); }
+
+/* The scoped model's tokens (Fable), in the battery's purple, under the battery. */
+.limits-projects__scope {
+  grid-column: 3;
+  padding-right: 4px;
+  color: #b48cff;
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.limits-projects__tokens {
+  grid-column: var(--proj-tokens-col);
+  font-family: var(--gh-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* The title line: the period (a quiet picker), then the columns' headings. */
+.limits-projects__head { min-height: 38px; color: var(--gh-muted); font-size: 12px; }
+.limits-projects__head .limits-projects__name { display: flex; align-items: center; gap: 10px; }
+.limits-projects__head .limits-projects__pct,
+.limits-projects__head .limits-projects__scope { font-family: var(--gh-font); font-size: 12px; }
+.limits-projects__head .limits-projects__scope { font-weight: 600; cursor: default; }
+.limits-projects__total { color: var(--gh-fg); font-size: 13px; }
+.limits-projects__total > span { color: var(--gh-muted); font-family: var(--gh-font); font-size: 12px; }
+.limits-projects__filter { display: flex; align-items: center; }
+
 .limits-projects__filter select {
-  padding: 5px 8px;
-  border: 1px solid var(--gh-border);
+  margin-left: -9px;
+  padding: 4px 26px 4px 8px;
+  border: 1px solid transparent;
   border-radius: 6px;
   color: var(--gh-fg);
-  background: var(--gh-control);
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b949e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 8px center / 9px;
   font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  appearance: none;
   color-scheme: dark;
+  cursor: pointer;
 }
-.limits-projects__filter select:focus-visible { outline: 2px solid var(--gh-fg); outline-offset: 2px; }
-.limits-projects__table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; }
-.limits-projects__table caption { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
-.limits-projects__table th,
-.limits-projects__table td { padding: 9px 8px; border-bottom: 1px solid var(--ag-line); text-align: right; }
-.limits-projects__table th:first-child { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
-.limits-projects__table th:last-child,
-.limits-projects__table td:last-child { padding-right: 0; }
-.limits-projects__table thead { color: var(--gh-muted); font-size: 12px; }
-.limits-projects__table th { font-weight: 500; }
-.limits-projects__table tbody { color: var(--gh-fg); }
-.limits-projects__table tbody td { font-family: var(--gh-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-.limits-page .limits-projects__note { margin-top: 8px; color: var(--gh-muted); font-size: 12px; line-height: 1.5; }
-.limits-page .limits-projects__empty { margin: 12px 0; color: var(--gh-muted); font-size: 13px; }
+.limits-projects__filter select:hover { border-color: var(--gh-border); background-color: var(--gh-control); }
+.limits-projects__filter select:focus-visible { outline: 2px solid var(--gh-fg); outline-offset: 2px; }
+
+.limits-projects__sr { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; }
+.limits-projects__body > :not(.limits-projects__table) { margin-left: var(--proj-indent); }
+.limits-page .limits-projects__note { margin-top: 6px; margin-bottom: 0; color: var(--gh-muted); font-size: 12px; line-height: 1.5; }
+.limits-page .limits-projects__body > .limits-projects__note { margin-left: var(--proj-indent); }
+.limits-page .limits-projects__empty { margin: 6px 0 0; color: var(--gh-muted); font-size: 13px; }
 .limits-projects__error { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; color: var(--gh-muted); font-size: 13px; }
 
-/* One line, never wrapped: the email gives way first. */
+/* One line, never wrapped. The tags (payer, plan, resets, API credit) are never clipped: the notes give way first
+   (a reset's use-by date and an old reading's age last of them), then the email is shortened (its full name is on
+   hover). */
 .limits-line__who {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   gap: 6px 10px;
   min-width: 0;
+
+  /* Clipped for long names, but with room above and below (padding cancelled by the margin) for the activity
+     gear's flames, smoke and snores, which rise out of its box. */
+  margin-block: -16px;
+  padding-block: 16px;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -229,9 +281,16 @@
 .limits-line__who > .limits-reading,
 .limits-line__who > .limits-line__org,
 .limits-line__who > .limits-fresh,
-.limits-line__who > .limits-line__detail { flex: 0 1 auto; overflow: hidden; min-width: 0; text-overflow: ellipsis; }
+.limits-line__who > .limits-line__detail { flex: 0 10000000000 auto; overflow: hidden; min-width: 0; text-overflow: ellipsis; }
 
-.limits-line__who > .limits-track { min-width: 0; }
+/* Shrink factors a hundred thousand apart, so one tier is gone before the next loses a pixel (a fraction of one already
+   draws an ellipsis). */
+.limits-line__who > .limits-resets-group,
+.limits-line__who > .limits-reading.is-old { flex-shrink: 100000; }
+
+.limits-line__who > .limits-track { flex: 0 1 auto; min-width: 0; }
+.limits-line__who > .limits-track > * { flex: none; }
+.limits-line__who > .limits-track > .limits-line__email { flex: 0 1 auto; overflow: hidden; min-width: 6ch; text-overflow: ellipsis; }
 .limits-line__detail { color: var(--gh-muted); font-size: 12px; }
 
 .limits-line__org {
@@ -247,6 +306,39 @@
   color: var(--gh-fg);
   font-weight: 500;
   white-space: nowrap;
+}
+
+/* An account whose payer is retired: winding down, struck through. */
+.limits-line__email.is-retired {
+  color: var(--gh-muted);
+  font-weight: 400;
+  text-decoration: line-through;
+}
+
+/* Who pays: a three-letter code, squarer than the plan pill beside it. */
+.limits-payer {
+  --payer: var(--gh-green-fg);
+
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--payer) 60%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--payer) 14%, transparent);
+  color: var(--payer);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 19px;
+}
+
+/* Active payer green, retired red, not yet named amber (owner direction 2026-11-24). */
+.limits-payer.is-retired { --payer: var(--lim-stop); }
+
+.limits-payer.is-unknown {
+  --payer: var(--lim-warn);
+
+  border-style: dashed;
 }
 
 .limits-track {
@@ -281,6 +373,93 @@
   line-height: 19px;
   white-space: nowrap;
 }
+
+/* Unused limit resets the account holds: a square button at the right end of the line, beside the gauge, that opens
+   the provider's usage page, with the first use-by date before it. Amber in the last two days. The pair is drawn
+   right to left on one visible line: when both do not fit, the date wraps onto a line that is cut off, so it is
+   shown whole or not at all, and the button is never clipped. */
+.limits-resets-group {
+  display: flex;
+  flex: 0 100000 auto;
+  flex-flow: row-reverse wrap-reverse;
+  place-content: flex-start flex-start;
+  align-items: center;
+  gap: 0 10px;
+  overflow: hidden;
+  min-width: min-content;
+  height: 25px;
+  margin-left: auto;
+}
+
+.limits-resets {
+  --resets: var(--lim-go);
+
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  gap: 5px;
+  height: 25px;
+  padding: 0 9px 0 7px;
+  border: 1px solid color-mix(in srgb, var(--resets) 70%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--resets) 16%, transparent);
+  color: var(--resets);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.limits-resets.is-soon { --resets: var(--lim-warn); }
+/* A button, not a text link: the tokens pages' own link colour and underline do not apply. */
+a.limits-resets { cursor: pointer; }
+.agents-page a.limits-resets { color: var(--resets); text-decoration: none; }
+.agents-page a.limits-resets:hover { background: color-mix(in srgb, var(--resets) 30%, transparent); color: var(--resets); text-decoration: none; }
+a.limits-resets:focus-visible { outline: 2px solid var(--resets); outline-offset: -2px; }
+
+.limits-resets svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.limits-resets strong { font-weight: 800; }
+.limits-resets-by { flex: none; color: var(--gh-muted); font-size: 12px; line-height: 25px; white-space: nowrap; cursor: default; }
+.limits-resets-by.is-soon { color: var(--lim-warn); }
+
+/* Other's lines end in their reason, which takes the push to the right instead. */
+.limits-unmetered__line .limits-resets-group { margin-left: 0; }
+
+/* The plan's API credit: a small "API" label, then what is left. */
+.limits-credit {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 5px;
+  padding: 0 7px;
+  border: 1px solid var(--gh-border);
+  border-radius: 2em;
+  color: var(--gh-fg);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 19px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.limits-credit > span {
+  color: var(--gh-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.limits-credit.is-spent { color: var(--gh-muted); }
 
 .limits-reading {
   color: var(--gh-muted);
@@ -405,7 +584,18 @@
 .limits-unmetered__reason { margin-left: auto; font-size: 12px; }
 .limits-page .agents-foot { color: var(--gh-muted); font-size: 12px; }
 
-@media (max-width: 1200px) {
+/* Narrower than this, the account line has no room beside the gauge for an email with its payer, plan, resets and
+   API credit tags (about 520px). */
+@media (max-width: 1439px) {
+  .limits-projects {
+    --proj-cols: 26px minmax(0, 1fr) 220px 6rem;
+    --proj-gap: 16px;
+    --proj-indent: 42px;
+    --proj-tokens-col: 4;
+
+    padding-inline: 14px;
+  }
+
   /* The gauge and reset share a second line under who. */
   .limits-line { grid-template-columns: minmax(0, 1fr) 10rem 22rem; gap: 10px 16px; padding: 12px 14px; }
   .limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr) 10rem 22rem; }
@@ -421,8 +611,25 @@
 }
 
 @media (max-width: 700px) {
-  .limits-projects { padding: 12px 14px 16px; }
-  .limits-projects::before { content: none; }
+  .limits-projects {
+    --proj-cols: minmax(0, 1fr) auto 3.4rem;
+    --proj-gap: 10px;
+    --proj-indent: 0px;
+    --proj-tokens-col: 3;
+  }
+
+  .limits-projects__name { grid-column: 1; }
+  .limits-projects__gauge { grid-column: 2; grid-template-columns: 3.2rem; gap: 10px; font-size: 13px; }
+  .limits-projects__table .limits-projects__row { margin-inline: 0; padding-inline: 0; }
+  .limits-projects__row.has-scope .limits-projects__gauge { grid-template-columns: 3.2rem 2.8rem; }
+  .limits-projects__scope { grid-column: 2; padding-right: 0; }
+
+  /* No room for a "Share" heading beside the period: the % signs say it, and the period may run into its space. */
+  .limits-projects__head .limits-projects__name { overflow: visible; white-space: nowrap; }
+  .limits-projects__head .limits-projects__gauge { pointer-events: none; }
+  .limits-projects__head .limits-projects__pct { visibility: hidden; }
+  .limits-projects__bar,
+  .limits-projects__total > span { display: none; }
   .limits-line { grid-template-columns: minmax(0, 1fr); }
   .limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr); }
   .limits-line.has-toggle .limits-bar,
@@ -445,3 +652,44 @@
   .limits-toggle,
   .limits-toggle__v { transition: none; }
 }
+
+/* A model-scoped week (Claude's Fable week): a small purple battery right of the weekly gauge, filled by what is
+   left; red and empty once used up (LimitsPage.tsx ScopeBattery). */
+.limits-bar.has-trailing { grid-template-columns: 4ch minmax(0, 1fr) auto; }
+
+.limits-battery {
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 40px;
+  height: 17px;
+  margin-right: 4px;
+  padding: 2px;
+  border: 1.5px solid rgba(180, 140, 255, 0.6);
+  border-radius: 4px;
+  cursor: default;
+}
+
+.limits-battery::after {
+  position: absolute;
+  top: 50%;
+  right: -4.5px;
+  width: 3px;
+  height: 7px;
+  border-radius: 0 2px 2px 0;
+  background: rgba(180, 140, 255, 0.6);
+  content: "";
+  transform: translateY(-50%);
+}
+
+.limits-battery__level {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(180, 140, 255, 0.55), #b48cff);
+}
+
+.limits-battery:hover { filter: brightness(1.25); }
+.limits-battery.is-empty { border-color: rgba(248, 81, 73, 0.6); }
+.limits-battery.is-empty::after { background: rgba(248, 81, 73, 0.6); }
+.limits-battery--none { visibility: hidden; }

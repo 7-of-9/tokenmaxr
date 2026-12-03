@@ -121,26 +121,31 @@
 }
 
 @media (max-width: 640px) {
-  /* Give navigation its own row instead of squeezing the breadcrumb out of a phone header. */
-  .tokens-shell:has(.tokens-header--auth) {
+  /* One row on a phone: back, breadcrumb and the sign-in control side by side, never wrapping (owner direction
+     2026-11-27). The owner's page links get a second row only when signed in. */
+  .tokens-shell:has(.tokens-header--auth .tokens-private-pages) {
     --header-height: 100px;
   }
 
   .tokens-shell .tokens-header--auth {
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr);
-    grid-template-rows: 40px 44px;
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    grid-template-rows: 44px;
     align-content: center;
+    align-items: center;
     gap: 2px 8px;
     padding: 6px 12px;
   }
 
+  .tokens-shell .tokens-header--auth:has(.tokens-private-pages) {
+    grid-template-rows: 44px 44px;
+  }
+
   .tokens-header--auth .tokens-auth {
-    grid-column: 2;
-    grid-row: 2;
+    grid-column: 3;
+    grid-row: 1;
     justify-self: end;
     gap: 0.4rem;
-    max-width: 100%;
     margin-left: 0;
     font-size: 0.75rem;
   }
@@ -150,8 +155,8 @@
   .tokens-header--auth .tokens-private-pages a {
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
-    padding: 0.35rem 0.5rem;
+    min-height: 40px;
+    padding: 0.3rem 0.5rem;
   }
 
   .tokens-header--auth .gallery-title {
@@ -159,9 +164,15 @@
     grid-column: 2;
     grid-row: 1 / -1;
     grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: 40px 44px;
-    gap: 2px 8px;
+    grid-template-rows: 44px;
+    align-items: center;
+    gap: 2px 6px;
+    min-width: 0;
     max-width: none;
+  }
+
+  .tokens-header--auth:has(.tokens-private-pages) .gallery-title {
+    grid-template-rows: 44px 44px;
   }
 
   .tokens-header--auth .gallery-d0m1 {
@@ -172,6 +183,10 @@
   .tokens-header--auth .gallery-path-display {
     grid-column: 2;
     grid-row: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .tokens-header--auth .tokens-private-pages {

@@ -14,9 +14,11 @@
     "test:it": "node test/integration.test.js --it",
     "harness": "node test/harness.js",
     "load": "node test/load.js",
-    "create-invite": "node scripts/create-invite.js"
+    "create-invite": "node scripts/create-invite.js",
+    "set-payer": "node scripts/set-payer.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@azure/data-tables": "^13.3.1",
     "@azure/functions": "^4.7.0",
     "@azure/storage-blob": "^12.28.0"

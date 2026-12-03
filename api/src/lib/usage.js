@@ -11,6 +11,7 @@ import { needsRecompute, needsUpgrade, recomputeDay } from './days.js'
 import { ROLLUP_DATA_PROPS, aliasAccts, hasData, legacyShape } from './rollup.js'
 import { PROVIDERS, cleanCountry, cleanLabel } from './validate.js'
 import { ownerDecision } from './auth.js'
+import { cachedRollups } from './read-cache.js'
 import { privateRollupData, readAccountUsage, reconcileAccountUsage, surroundingDates } from './account-usage.js'
 
 const DAY_MS = 24 * 3600 * 1000
@@ -46,7 +47,7 @@ export async function handleUsage(req, rawCtx) {
   const coverageFrom = from == null ? null : surroundingDates(from)[0]
 
   const [rollRows, dirtyRows, earlier, acctRows, machineRows, accountSnapshots] = await Promise.all([
-    lim(() => store.table('rollups').list('r', { rkGte: coverageFrom })),
+    cachedRollups(store, lim, coverageFrom),
     lim(() => store.table('dirtydays').list('d', { rkGte: coverageFrom })),
     // Keys only, for firstDate when the range starts after the first data.
     from == null ? [] : lim(() => store.table('rollups').list('r', { rkLte: from, select: ['gen', ...ROLLUP_DATA_PROPS, 'accountLedger'] })),

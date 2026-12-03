@@ -79,6 +79,12 @@ type OwnerRow struct {
 	ObservedAt  string   `json:"observedAt"`
 	Status      string   `json:"status"`
 	UsedPercent *float64 `json:"usedPercent,omitempty"`
+	// Count is the unused limit resets on a "resets" window; Remaining,
+	// Total and Currency a plan's API credit on a "credit" window.
+	Count     *int   `json:"count,omitempty"`
+	Remaining *int64 `json:"remaining,omitempty"`
+	Total     *int64 `json:"total,omitempty"`
+	Currency  string `json:"currency,omitempty"`
 	// Org is the hashed organisation and OrgKind its kind ("team",
 	// "enterprise", "personal"); absent when unknown.
 	Org         string `json:"org,omitempty"`
@@ -98,6 +104,7 @@ var (
 	idRE          = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	acctRE        = regexp.MustCompile(`^a_[0-9a-f]{16}$`)
 	windowRE      = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+	currencyRE    = regexp.MustCompile(`^[A-Z]{3}$`)
 	minRowTime    = time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
 )
 
@@ -189,6 +196,30 @@ func ownerRow(s model.LimitSnapshot, now time.Time) (OwnerRow, bool) {
 		return r, false
 	}
 	r.Org, r.OrgKind = s.Org, s.OrgKind
+	// validate.js keeps these numbers on their own windows only.
+	switch s.Window {
+	case "resets":
+		if s.Count == nil || *s.Count < 0 || *s.Count > 999 {
+			return OwnerRow{}, false
+		}
+		n := *s.Count
+		r.Count = &n
+	case "credit":
+		if s.Remaining == nil || *s.Remaining < 0 || *s.Remaining > 100_000_000 ||
+			(s.Total != nil && (*s.Total < *s.Remaining || *s.Total > 100_000_000)) ||
+			(s.Currency != "" && !currencyRE.MatchString(s.Currency)) {
+			return OwnerRow{}, false
+		}
+		left := *s.Remaining
+		r.Remaining = &left
+		if s.Total != nil {
+			total := *s.Total
+			r.Total = &total
+		}
+		if r.Currency = s.Currency; r.Currency == "" {
+			r.Currency = "USD"
+		}
+	}
 	if s.QuotaSource != "" {
 		if s.Acct == "" ||
 			!((s.QuotaSource == "account-api" && s.AcctQ == model.AcctRecorded) ||

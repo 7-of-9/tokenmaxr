@@ -551,6 +551,12 @@ func writeLimits(w io.Writer, snaps []model.LimitSnapshot) {
 	})
 	for _, s := range snaps {
 		pct := "  —"
+		switch {
+		case s.Window == "resets" && s.Count != nil:
+			pct = fmt.Sprintf("%d unused", *s.Count)
+		case s.Window == "credit" && s.Remaining != nil:
+			pct = fmt.Sprintf("%.2f %s left", float64(*s.Remaining)/100, s.Currency)
+		}
 		if s.UsedPercent != nil {
 			pct = fmt.Sprintf("%3.0f%%", *s.UsedPercent)
 			if *s.UsedPercent != float64(int64(*s.UsedPercent)) {
@@ -560,6 +566,9 @@ func writeLimits(w io.Writer, snaps []model.LimitSnapshot) {
 		reset := "no reset"
 		if s.ResetsAt != nil {
 			word := "resets"
+			if s.Window == "resets" || s.Window == "credit" {
+				word = "use by"
+			}
 			if s.ResetsAt.Before(time.Now()) {
 				word = "ended"
 			}

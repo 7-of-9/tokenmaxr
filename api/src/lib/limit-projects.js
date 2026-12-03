@@ -11,11 +11,12 @@ import { labelled, rowToEvent, mergeEvent } from './merge.js'
 import { getPromptWorkspaces } from './prompts.js'
 import { localDate } from './validate.js'
 import { limiter, deadline } from './pool.js'
+import { cachedEventDay, dirtyGens } from './read-cache.js'
 
 const DAY = 86_400_000
 const WEEK = 7 * DAY
 const PRIVATE = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
-const FIELDS = ['kind', 'provider', 'source', 'ts', 'tsQ', 'pv', 'session', 'acct', 'acctQ', 'ws', 'q', 'in', 'cacheW', 'cacheR', 'out', 'calls']
+const FIELDS = ['kind', 'provider', 'source', 'ts', 'tsQ', 'pv', 'session', 'acct', 'acctQ', 'ws', 'q', 'model', 'in', 'cacheW', 'cacheR', 'out', 'calls']
 const HOURS = { '30m': 0.5, '1h': 1, '3h': 3, '6h': 6, '12h': 12, '24h': 24, '3d': 72, '7d': 168 }
 const ALL_RANGES = ['reset', ...Object.keys(HOURS)]
 const tokenCount = e => e.in + e.cacheW + e.cacheR + e.out
@@ -126,6 +127,14 @@ export async function handleLimitProjects(req, rawCtx) {
   const weekly = snapshots.filter(r => r.provider === meter.provider && r.acct === meter.acct &&
     (r.org || '') === (meter.org || '') && r.window === 'week' && !r.scope && r.status !== 'disabled' && labelled(r.acctQ))
     .sort((a, b) => b.observedAt.localeCompare(a.observedAt))[0]
+  // A model-scoped week on this account (Claude's Fable week): that model's tokens are also counted apart, per
+  // project, so the page can show which projects spend it (owner direction 2026-11-29). The first by name, as
+  // the page's battery shows. Absent without such a week: the answer is then unchanged.
+  const scope = snapshots.filter(r => r.provider === meter.provider && r.acct === meter.acct && (r.org || '') === (meter.org || '') &&
+    r.window === 'week' && r.scope && r.status !== 'disabled' && labelled(r.acctQ))
+    .map(r => String(r.scope)).sort((a, b) => a.localeCompare(b))[0] || null
+  const scopeNeedle = scope ? scope.toLowerCase() : null
+  const inScope = e => scopeNeedle !== null && typeof e.model === 'string' && e.model.toLowerCase().includes(scopeNeedle)
   const windows = new Map()
   for (const r of wanted) {
     const w = r === 'reset' ? weeklyRange(weekly?.resetsAt, nowMs) : {
@@ -141,15 +150,21 @@ export async function handleLimitProjects(req, rawCtx) {
   const checkBudget = () => { if (budget.expired(1500)) throw new Error('Project lookup time budget exceeded') }
   const read = limiter(4)
   const dayCache = new Map()
+  // Settled days come from the process cache (read-cache.js), so a refresh
+  // lists only the days still receiving events.
+  const gens = dirtyGens(store)
   const readDay = (date, activityOnly = false) => {
+    const filter = `${meter.provider}|${activityOnly ? 'activity' : meter.acct}`
     const cacheKey = `${date}|${activityOnly}`
     if (!dayCache.has(cacheKey)) dayCache.set(cacheKey, read(async () => {
       checkBudget()
-      const rows = await store.table('events').list(date, {
-        select: FIELDS, provider: meter.provider,
-        ...(activityOnly ? { kind: 'activity' } : { acct: meter.acct }),
+      return cachedEventDay(store, await gens, date, filter, nowMs, async () => {
+        const rows = await store.table('events').list(date, {
+          select: FIELDS, provider: meter.provider,
+          ...(activityOnly ? { kind: 'activity' } : { acct: meter.acct }),
+        })
+        return rows.map(rowToEvent)
       })
-      return rows.map(rowToEvent)
     }))
     return dayCache.get(cacheKey)
   }
@@ -174,7 +189,7 @@ export async function handleLimitProjects(req, rawCtx) {
   const groups = new Map(metadata.workspaces.map(g => [g.key, g]))
   const summarise = (r, window) => {
     const since = Date.parse(window.since)
-    const totals = { tokens: 0, exactTokens: 0, estimatedTokens: 0, calls: 0, uncertainTokens: 0 }
+    const totals = { tokens: 0, exactTokens: 0, estimatedTokens: 0, calls: 0, uncertainTokens: 0, ...(scope ? { scopeTokens: 0 } : {}) }
     const projects = new Map()
     let timingLimited = meter.provider === 'cursor'
     for (const e of events) {
@@ -192,7 +207,7 @@ export async function handleLimitProjects(req, rawCtx) {
       const projectKey = group?.label?.toLowerCase() || 'unassigned'
       let project = projects.get(projectKey)
       if (!project) {
-        project = { key: group?.key || 'unassigned', name: group?.label || 'Unassigned project', path: group?.path || '', tokens: 0, exactTokens: 0, estimatedTokens: 0, calls: 0 }
+        project = { key: group?.key || 'unassigned', name: group?.label || 'Unassigned project', path: group?.path || '', tokens: 0, exactTokens: 0, estimatedTokens: 0, calls: 0, ...(scope ? { scopeTokens: 0 } : {}) }
         projects.set(projectKey, project)
       }
       const tier = e.q === 'estimated' ? 'estimatedTokens' : 'exactTokens'
@@ -202,10 +217,14 @@ export async function handleLimitProjects(req, rawCtx) {
       totals.tokens += tokens
       totals[tier] += tokens
       totals.calls += e.calls || 1
+      if (inScope(e)) {
+        project.scopeTokens += tokens
+        totals.scopeTokens += tokens
+      }
     }
     const ranked = [...projects.values()].sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name))
       .map(p => ({ ...p, percent: totals.tokens ? 100 * p.tokens / totals.tokens : 0 }))
-    return { range: r, ...stamp, ...window, available: true, totals, projects: ranked, timingLimited, undecryptablePrompts: metadata.undecryptable }
+    return { range: r, ...stamp, ...window, available: true, ...(scope ? { scope } : {}), totals, projects: ranked, timingLimited, undecryptablePrompts: metadata.undecryptable }
   }
   const noReset = unavailableBody('reset-unavailable')
   return respond(r => windows.has(r) ? summarise(r, windows.get(r)) : noReset(r))

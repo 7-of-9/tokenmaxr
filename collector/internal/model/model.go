@@ -234,6 +234,15 @@ type LimitSnapshot struct {
 	ResetsAt    *time.Time `json:"resetsAt,omitempty"`
 	ObservedAt  time.Time  `json:"observedAt"`
 	Status      string     `json:"status,omitempty"`
+	// Count is how many unused limit resets the account holds, on a "resets"
+	// window only (a pointer, so none left is sent as 0). ResetsAt is then
+	// when the first of them expires and Scope or Detail what kind they are.
+	Count *int `json:"count,omitempty"`
+	// Remaining and Total are a plan's API credit in the currency's minor
+	// units, on a "credit" window only; ResetsAt is when it lapses.
+	Remaining *int64 `json:"remaining,omitempty"`
+	Total     *int64 `json:"total,omitempty"`
+	Currency  string `json:"currency,omitempty"`
 }
 
 // AccountUsageSnapshot is the provider's recorded total for one UTC day.

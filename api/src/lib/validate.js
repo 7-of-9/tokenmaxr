@@ -350,6 +350,30 @@ export const validateLimit = wrap((x, now) => {
     status,
   }
   if (usedPercent != null) out.usedPercent = usedPercent
+  // Two windows are not meters (SPEC "Limit snapshots"): "resets" counts the unused limit resets an account holds
+  // (resetsAt is the first to expire), "credit" is a plan's API credit in the currency's minor units (resetsAt is
+  // when it lapses). Their numbers are kept only on those windows.
+  const whole = (field, max) => {
+    const v = x[field]
+    if (v == null) return null
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > max) fail(`${field} must be a whole number, 0..${max}`)
+    return v
+  }
+  const count = whole('count', 999)
+  const remaining = whole('remaining', 100_000_000)
+  const total = whole('total', 100_000_000)
+  const currency = str(x, 'currency', 3)
+  if (currency && !/^[A-Z]{3}$/.test(currency)) fail('currency must be three capitals')
+  if (window === 'resets') {
+    if (count == null) fail('a resets window needs count')
+    out.count = count
+  } else if (window === 'credit') {
+    if (remaining == null) fail('a credit window needs remaining')
+    if (total != null && total < remaining) fail('total is less than remaining')
+    out.remaining = remaining
+    if (total != null) out.total = total
+    out.currency = currency || 'USD'
+  }
   if (!out.label) delete out.label
   if (org) out.org = org
   if (orgKind) out.orgKind = orgKind
