@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/7-of-9/tokenmaxr/collector/internal/accounts"
+	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
 	"github.com/7-of-9/tokenmaxr/collector/internal/fsx"
 	"github.com/7-of-9/tokenmaxr/collector/internal/model"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources"
@@ -34,7 +35,7 @@ func Collect(env *sources.Env) []model.LimitSnapshot {
 	}
 	var out []model.LimitSnapshot
 	claude, login := claudeLimits(env)
-	out = append(out, claude...)
+	out = append(out, claudeSiteResets(env, claude, login)...)
 	out = append(out, codexLimits(env)...)
 	out = append(out, grokLimits(env)...)
 	out = append(out, accountQuotas(env)...)
@@ -679,6 +680,96 @@ func claudeHeldReset(env *sources.Env, f *claudeFile, login *claudeLogin, switch
 	}
 	row.Count = &n
 	return []model.LimitSnapshot{row}
+}
+
+// claudeSiteKeep is how long a reading of the Claude website's usage page is
+// reported after its last attempt. A profile that has been removed, or not
+// read for two weeks, then drops out.
+const claudeSiteKeep = 14 * 24 * time.Hour
+
+// maxResetExpiry is the furthest expiry the server accepts.
+const maxResetExpiry = 399 * 24 * time.Hour
+
+// ReaderScope marks a "resets" row that says who reads an account's resets
+// from the Claude website: this machine (its label in detail), how its last
+// attempt went (status "ok", "signed-out" or "removed") and when
+// (observedAt). Its count is 0, so a page that does not know it counts
+// nothing. Its id names the machine: each machine that reads an account
+// has its own row.
+const ReaderScope = "reader"
+
+// claudeSiteResets adds, to the Claude rows, the unused limit resets that
+// the Claude website's usage page lists (accountusage.RefreshClaudeWeb): one
+// "resets" row per kind (Fable, Weekly, ...) with its count and first
+// expiry, and one reader row. The website's list is exact, so it replaces
+// Claude Code's own "at least one" record for the same account and
+// organisation. A reading for the account and organisation Claude Code is
+// signed in to carries that login's plan and organisation, so the page puts
+// it on the same line.
+func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claudeLogin) []model.LimitSnapshot {
+	if env.ClaudeSite == "" || env.HashID == nil {
+		return rows
+	}
+	now := time.Now().UTC()
+	machine := strings.TrimSpace(env.Machine)
+	for _, r := range accountusage.ReadClaudeWeb(env.ClaudeSite) {
+		seen := r.LastSeen()
+		if seen.After(now.Add(2*time.Minute)) || now.Sub(seen) > claudeSiteKeep {
+			continue
+		}
+		acct := env.HashID(model.ProviderAnthropic, r.AccountUUID)
+		org := env.HashID(model.ProviderAnthropic, "org|"+r.OrgUUID)
+		if acct == "" || org == "" {
+			continue
+		}
+		// The signed-in login's rows are labelled with its own email later
+		// (applyAccounts); another account's carry the website's.
+		who, label := claudeLogin{acct: acct, org: org}, emailOf(r.Email)
+		if login != nil && login.acct == acct && login.org == org {
+			who, label = *login, ""
+		}
+		row := func(scope string) model.LimitSnapshot {
+			return model.LimitSnapshot{
+				ID:       orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, acct, org, "resets", scope),
+				Provider: model.ProviderAnthropic, Source: model.SourceClaudeCode, Acct: acct, AcctQ: model.AcctRecorded,
+				Label: label, Plan: who.plan, Window: "resets", Scope: scope, Name: who.name, Org: org, OrgKind: who.orgKind,
+			}
+		}
+		state := r.Reader
+		if state == "" {
+			state = accountusage.ReaderOK
+		}
+		zero := 0
+		reader := row(ReaderScope)
+		reader.ID = orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, acct, org, "resets", ReaderScope+"|"+machine)
+		reader.Detail, reader.Status, reader.Count, reader.ObservedAt = sanitize(machine), state, &zero, seen
+		rows = append(rows, reader)
+		if state == accountusage.ReaderRemoved {
+			continue
+		}
+		kept := rows[:0:0]
+		for _, x := range rows {
+			if x.Window == "resets" && x.Acct == acct && x.Org == org && x.Status == "some" {
+				continue
+			}
+			kept = append(kept, x)
+		}
+		rows = kept
+		for _, held := range r.Resets {
+			kind := sanitize(held.Kind)
+			if kind == "" || kind == ReaderScope || held.Count < 0 || held.Count > 999 {
+				continue
+			}
+			n := held.Count
+			x := row(kind)
+			x.Count, x.ObservedAt = &n, r.ObservedAt
+			if held.ExpiresAt != nil && n > 0 && held.ExpiresAt.Sub(now) < maxResetExpiry {
+				x.ResetsAt = held.ExpiresAt
+			}
+			rows = append(rows, x)
+		}
+	}
+	return rows
 }
 
 // --- Codex: newest rate_limits in each rollout ---

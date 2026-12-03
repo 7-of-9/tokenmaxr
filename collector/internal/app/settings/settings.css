@@ -47,6 +47,9 @@ button.danger { background: transparent; border-color: rgba(248, 81, 73, .55); c
 button.danger:hover:not(:disabled) { background: rgba(248, 81, 73, .1); border-color: var(--bad); }
 button.small { padding: 2px 10px; font-size: 12px; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.cl-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.cl-list li { padding: 10px 0; border-top: 1px solid var(--line); }
+.cl-list .row { margin-top: 8px; }
 
 .code { display: flex; align-items: center; gap: 14px; font: 700 26px/1.2 var(--mono); letter-spacing: 3px; color: var(--accent); margin: 8px 0; }
 .step { border-left: 2px solid var(--accent); padding: 8px 12px; margin: 12px 0; background: var(--field); border-radius: 0 6px 6px 0; }

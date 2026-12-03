@@ -109,6 +109,13 @@ func Bin(home string) string     { return filepath.Join(home, "bin") }
 func Quota(home string) string      { return filepath.Join(home, "quota") }
 func CodexQuota(home string) string { return filepath.Join(Quota(home), "codex-rate-limits.jsonl") }
 
+// Browser holds the collector's own browser profiles, one per Claude account
+// signed in to the Claude website, and ClaudeSite the readings of its usage
+// page (internal/accountusage/claude_web*.go). Neither is one of the
+// retired capture's folders, which internal/webcleanup removes.
+func Browser(home string) string    { return filepath.Join(home, "browser") }
+func ClaudeSite(home string) string { return filepath.Join(Quota(home), "claude-site") }
+
 // Rollup is the full-history daily totals the GitHub publisher reads
 // (internal/rollup).
 func Rollup(home string) string { return filepath.Join(home, "rollup.json") }

@@ -429,6 +429,48 @@ a.limits-resets:focus-visible { outline: 2px solid var(--resets); outline-offset
 }
 
 .limits-resets strong { font-weight: 800; }
+.limits-resets__sep { margin: 0 5px 0 0; opacity: 0.6; }
+
+/* Who reads a Claude account's resets: grey when nobody does, amber when every reader's sign-in has lapsed. */
+.limits-reader {
+  flex: none;
+  box-sizing: border-box;
+  height: 25px;
+  padding: 0 8px;
+  border: 1px dashed color-mix(in srgb, var(--gh-muted) 70%, transparent);
+  border-radius: 4px;
+  color: var(--gh-muted);
+  font-size: 12px;
+  line-height: 23px;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.limits-reader.is-warn {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--lim-warn) 70%, transparent);
+  background: color-mix(in srgb, var(--lim-warn) 14%, transparent);
+  color: var(--lim-warn);
+}
+
+/* A sign-in button: the collector's tokenmaxr: link. */
+.limits-reader.is-link {
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.limits-reader.is-link:hover,
+.limits-reader.is-link:focus-visible {
+  border-style: solid;
+  border-color: currentcolor;
+  color: var(--gh-fg);
+}
+
+.limits-reader.is-link.is-warn:hover,
+.limits-reader.is-link.is-warn:focus-visible {
+  color: var(--lim-warn);
+  background: color-mix(in srgb, var(--lim-warn) 24%, transparent);
+}
 .limits-resets-by { flex: none; color: var(--gh-muted); font-size: 12px; line-height: 25px; white-space: nowrap; cursor: default; }
 .limits-resets-by.is-soon { color: var(--lim-warn); }
 

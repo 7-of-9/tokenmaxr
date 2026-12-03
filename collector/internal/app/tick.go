@@ -26,11 +26,13 @@ import (
 
 // Tick timing (SPEC: hard limit 50 s; the backfill continues across ticks).
 const (
-	TickBudget        = 50 * time.Second
-	uploadReserve     = 15 * time.Second
-	configEvery       = time.Hour
-	heartbeatEvery    = 5 * time.Minute
-	updateEvery       = time.Hour
+	TickBudget     = 50 * time.Second
+	uploadReserve  = 15 * time.Second
+	configEvery    = time.Hour
+	heartbeatEvery = 5 * time.Minute
+	// updateEvery: a release reaches the fleet within minutes (owner
+	// direction 2026-12-03); a check fetches only the small signed manifest.
+	updateEvery       = 5 * time.Minute
 	fullReparseEvery  = 7 * 24 * time.Hour
 	unauthorizedRetry = 6 * time.Hour
 	// harvestReserve keeps time for the scan after the evidence harvest.

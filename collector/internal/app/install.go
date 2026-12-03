@@ -272,6 +272,16 @@ func (a *App) Install(ctx context.Context, o InstallOptions) error {
 				a.printf("start menu: could not remove the entry (%v)\n", err)
 			}
 		}
+		// The dashboard's sign-in links reach the app in either app mode.
+		if cfg.App {
+			if changed, err := a.registerLinks(); err != nil {
+				a.printf("links: could not register %s: links (%v)\n", LinkScheme, err)
+			} else if changed {
+				a.printf("links: %s: links open this collector\n", LinkScheme)
+			}
+		} else if _, err := a.removeLinks(); err != nil {
+			a.printf("links: could not remove the %s: link (%v)\n", LinkScheme, err)
+		}
 		// macOS: Spotlight finds the app by name in either app mode.
 		if cfg.App {
 			if p, _, err := a.addApplications(); err != nil {
@@ -535,6 +545,11 @@ func (a *App) Uninstall(o UninstallOptions) error {
 		errs = append(errs, err)
 	} else if removed {
 		a.printf("applications entry removed\n")
+	}
+	if removed, err := a.removeLinks(); err != nil {
+		errs = append(errs, err)
+	} else if removed {
+		a.printf("%s: link removed\n", LinkScheme)
 	}
 	if instance.Running(a.Home) {
 		if instance.Stop(a.Home, appStopWait) {

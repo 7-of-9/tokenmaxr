@@ -87,6 +87,9 @@ type Env struct {
 	// AccountQuotas contains independent, account-bound provider snapshots.
 	// Sign-in methods and credentials belong to the provider adapters, not here.
 	AccountQuotas string
+	// ClaudeSite holds the readings of the Claude website's usage page
+	// (the unused limit resets each signed-in account holds).
+	ClaudeSite string
 	// Machine is the machine label written into prompt records.
 	Machine string
 	// Attribute returns (acct, acctQ) for an event of provider at ts.

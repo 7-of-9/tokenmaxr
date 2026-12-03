@@ -3,12 +3,15 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/7-of-9/tokenmaxr/collector/internal/logx"
 	"github.com/7-of-9/tokenmaxr/collector/internal/model"
+	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
 	"github.com/7-of-9/tokenmaxr/collector/internal/store"
 )
 
@@ -63,6 +66,23 @@ func TestRefreshQuotasCadenceAndToggles(t *testing.T) {
 	a.refreshQuotas(context.Background(), &cfg, st, now.Add(10*time.Second))
 	if !st.QuotaRefreshed[model.ProviderAnthropic].Equal(before) {
 		t.Fatal("a short tick stamped a refresh it did not run")
+	}
+
+	// The Claude website reading: never before a Claude browser profile is
+	// set up; then the round looks every minute for a profile that is due
+	// (each keeps its own hourly turn, accountusage.RefreshClaudeWebAll).
+	if calls[claudeSite] != 0 {
+		t.Fatalf("the website was read without a sign-in: %v", calls)
+	}
+	profile := filepath.Join(paths.Browser(a.Home), "claude")
+	os.MkdirAll(profile, 0o700)
+	os.WriteFile(filepath.Join(profile, "tokenmaxr-browser.txt"), []byte("browser"), 0o600)
+	for i, wait := range []time.Duration{0, claudeSiteEvery - time.Second, time.Second} {
+		now = now.Add(wait)
+		a.refreshQuotas(context.Background(), &cfg, st, deadline())
+		if want := []int{1, 1, 2}[i]; calls[claudeSite] != want {
+			t.Fatalf("website round, +%s: %d calls, want %d", wait, calls[claudeSite], want)
+		}
 	}
 
 	// No refresher (tests, nil): nothing runs.

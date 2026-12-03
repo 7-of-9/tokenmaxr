@@ -1,0 +1,756 @@
+package accountusage
+
+// Claude's limit resets, read from the Claude website's own usage page
+// (owner direction 2026-12-03: "have the collector load the settings page in
+// the browser", hidden, and no browser extension).
+//
+// Anthropic lists an account's unused limit resets only to a signed-in
+// browser: the website's usage address refuses Claude Code's sign-in, and
+// the address Claude Code may use answers "not eligible on this surface".
+// So the collector keeps browser profiles of its own (Chrome, else Edge),
+// one per Claude account, since a browser profile is signed in to one
+// account at a time (claude_web_profiles.go). The owner signs each in to
+// claude.ai once. About once an hour each profile's browser is started with
+// no visible window, Settings > Usage is opened, and the reset list the
+// page loads is kept, for each organisation the account belongs to (the
+// request the page makes when the organisation is switched). Nothing is
+// clicked; a reset is never used. Any machine of the fleet may hold any of
+// the profiles: the server keeps the newest reading of each account.
+//
+// The collector never reads the sign-in itself (cookies stay inside the
+// browser's own profile) and never touches the owner's everyday browser.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+)
+
+var (
+	// ErrNoWebSignIn: the owner has not set up the website reading here.
+	ErrNoWebSignIn = errors.New("no Claude website sign-in set up")
+	// ErrWebSignedOut: the collector's browser is signed out of claude.ai.
+	ErrWebSignedOut = errors.New("signed out of claude.ai")
+	// ErrWebWindowOpen: the sign-in window is still open on the profile.
+	ErrWebWindowOpen = errors.New("the Claude sign-in window is still open: close it, then the reading can run")
+	// ErrNoBrowser: neither Chrome nor Edge is installed.
+	ErrNoBrowser = errors.New("no Chrome or Edge found for the Claude website reading")
+)
+
+// claudeWebBase is the Claude website. Tests point it at a local server.
+var claudeWebBase = "https://claude.ai"
+
+var claudeWebUsagePath = regexp.MustCompile(`^/api/organizations/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/usage$`)
+
+// ClaudeReset is the unused limit resets of one kind that an account holds.
+type ClaudeReset struct {
+	// Kind is what a reset refills, as the website names it: "Fable",
+	// "Weekly", "5-hour", "Full".
+	Kind  string `json:"kind"`
+	Count int    `json:"count"`
+	// ExpiresAt is when the first of them expires.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	// ZeroSince is set on a kind kept only to say that none is left.
+	ZeroSince *time.Time `json:"zeroSince,omitempty"`
+}
+
+// ClaudeWebReading is one organisation's reading of the usage page, as
+// kept on disk.
+type ClaudeWebReading struct {
+	Schema      int    `json:"schema"`
+	AccountUUID string `json:"accountUuid"`
+	Email       string `json:"email,omitempty"`
+	OrgUUID     string `json:"organizationUuid"`
+	// ObservedAt is the last reading that worked; Resets is what it found.
+	ObservedAt time.Time     `json:"observedAt"`
+	Resets     []ClaudeReset `json:"resets"`
+	// Reader is how the last attempt went: ReaderOK, ReaderSignedOut, or
+	// ReaderRemoved (the profile was removed, or no longer reads this
+	// account or organisation), at AttemptAt.
+	Reader    string    `json:"reader,omitempty"`
+	AttemptAt time.Time `json:"attemptAt,omitzero"`
+}
+
+// How a reader's last attempt went.
+const (
+	ReaderOK        = "ok"
+	ReaderSignedOut = "signed-out"
+	ReaderRemoved   = "removed"
+)
+
+// LastSeen is the later of the last reading and the last attempt.
+func (r ClaudeWebReading) LastSeen() time.Time {
+	if r.AttemptAt.After(r.ObservedAt) {
+		return r.AttemptAt
+	}
+	return r.ObservedAt
+}
+
+// claudeZeroKeep is how long a kind the website no longer lists is still
+// reported as none left, so the server's last count is replaced.
+const claudeZeroKeep = 24 * time.Hour
+
+// browserCandidates lists where Chrome, then Edge, are installed.
+var browserCandidates = func() []string {
+	switch runtime.GOOS {
+	case "windows":
+		var out []string
+		for _, app := range []string{`Google\Chrome\Application\chrome.exe`, `Microsoft\Edge\Application\msedge.exe`} {
+			for _, env := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+				if dir := os.Getenv(env); dir != "" {
+					out = append(out, filepath.Join(dir, app))
+				}
+			}
+		}
+		return out
+	case "darwin":
+		return []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		}
+	}
+	return []string{"/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/microsoft-edge"}
+}
+
+// browserFile records, inside a profile, which browser made it: a profile
+// is only ever opened again with that browser.
+const browserFile = "tokenmaxr-browser.txt"
+
+// FindBrowser returns the browser for profile: the one that made it when it
+// is still installed, else Chrome, else Edge; "" when there is none.
+func FindBrowser(profile string) string {
+	if b, err := os.ReadFile(filepath.Join(profile, browserFile)); err == nil {
+		if exe := strings.TrimSpace(string(b)); exe != "" {
+			if _, err := os.Stat(exe); err == nil {
+				return exe
+			}
+		}
+	}
+	for _, exe := range browserCandidates() {
+		if _, err := os.Stat(exe); err == nil {
+			return exe
+		}
+	}
+	return ""
+}
+
+// ClaudeWebSetUp reports whether the owner has opened the sign-in window
+// for profile at least once.
+func ClaudeWebSetUp(profile string) bool {
+	_, err := os.Stat(filepath.Join(profile, browserFile))
+	return err == nil
+}
+
+// signInWindow is where the sign-in window opens: on the main screen,
+// whatever the profile remembers. A hidden reading's window is placed off
+// every screen, and the browser keeps the last window's place in the
+// profile, so without this the next sign-in window opens off screen too
+// (seen 2026-12-03: 30 pixels of it showed).
+var signInWindow = []string{"--window-position=120,80", "--window-size=1180,900"}
+
+// ClaudeWebLogin opens an ordinary, visible browser window in the
+// collector's own profile, on a page that says which account to sign in as
+// (email; "" for any) with a link to the Claude sign-in page, and returns at
+// once. The owner signs in there and closes the window. It is a plain
+// browser: nothing is connected to it, so nothing can see what is typed.
+func ClaudeWebLogin(profile, email string, slot int) error {
+	exe := FindBrowser(profile)
+	if exe == "" {
+		return ErrNoBrowser
+	}
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		return errors.New("could not create the browser profile folder")
+	}
+	if err := os.WriteFile(filepath.Join(profile, browserFile), []byte(exe+"\n"), 0o600); err != nil {
+		return errors.New("could not write to the browser profile folder")
+	}
+	// A hidden reading in progress finishes first, and one left running by
+	// a collector that was stopped is ended: either would take this window
+	// over, out of sight. A window already open gets the page as a new tab.
+	free, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	freeProfile(free, profile)
+	cancel()
+	page := filepath.Join(profile, signInPageFile)
+	if err := os.WriteFile(page, []byte(signInPage(email, slot)), 0o600); err != nil {
+		return errors.New("could not write to the browser profile folder")
+	}
+	args := append([]string{"--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--new-window"}, signInWindow...)
+	cmd := exec.Command(exe, append(args, fileURL(page))...)
+	if err := cmd.Start(); err != nil {
+		return errors.New("could not start the browser")
+	}
+	go cmd.Wait()
+	return nil
+}
+
+// fileURL is path as a file: address.
+func fileURL(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	p := filepath.ToSlash(abs)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return (&url.URL{Scheme: "file", Path: p}).String()
+}
+
+type claudeGrant struct {
+	Label      string   `json:"label"`
+	Type       string   `json:"type"`
+	ResetsLeft *int     `json:"resets_left"`
+	EndsAt     *string  `json:"ends_at"`
+	Paused     bool     `json:"paused"`
+	Clears     []string `json:"clears"`
+}
+
+// claudeResetKind names what a grant refills, as the website does. A Fable
+// reset refills the Fable allowance and not the whole week (the website's
+// own test); the rest follow the grant's type, or what it clears.
+func claudeResetKind(g claudeGrant) string {
+	clears := map[string]bool{}
+	for _, c := range g.Clears {
+		clears[c] = true
+	}
+	if clears["seven_day_overage_included"] && !clears["seven_day"] {
+		return "Fable"
+	}
+	switch strings.ToLower(strings.TrimSpace(g.Type)) {
+	case "weekly":
+		return "Weekly"
+	case "full":
+		return "Full"
+	case "session":
+		return "5-hour"
+	}
+	switch {
+	case clears["seven_day"] && clears["five_hour"]:
+		return "Full"
+	case clears["seven_day"]:
+		return "Weekly"
+	case clears["five_hour"]:
+		return "5-hour"
+	}
+	if label := strings.TrimSpace(g.Label); label != "" && len(label) <= 40 && !strings.ContainsAny(label, "@\r\n") {
+		return label
+	}
+	return "Limit"
+}
+
+// ClaudeWebResets turns the usage page's answer into the resets held, one
+// entry per kind, sorted by kind. ok is false when body is not a usage
+// answer, or says the resets could not be looked up just now: the last
+// reading then stands.
+func ClaudeWebResets(body []byte, now time.Time) (resets []ClaudeReset, ok bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return nil, false
+	}
+	raw, has := fields["cedar_ember"]
+	if !has {
+		return nil, false
+	}
+	var block *struct {
+		IneligibleReason *string       `json:"ineligible_reason"`
+		Grants           []claudeGrant `json:"grants"`
+	}
+	if json.Unmarshal(raw, &block) != nil {
+		return nil, false
+	}
+	if block == nil {
+		return []ClaudeReset{}, true
+	}
+	if block.IneligibleReason != nil && *block.IneligibleReason == "unavailable" {
+		return nil, false
+	}
+	byKind := map[string]*ClaudeReset{}
+	for _, g := range block.Grants {
+		// A paused grant cannot be used, and an expired one is gone.
+		if g.ResetsLeft == nil || *g.ResetsLeft <= 0 || g.Paused {
+			continue
+		}
+		var ends *time.Time
+		if g.EndsAt != nil {
+			if t, err := time.Parse(time.RFC3339Nano, *g.EndsAt); err == nil {
+				t = t.UTC()
+				if !t.After(now) {
+					continue
+				}
+				ends = &t
+			}
+		}
+		kind := claudeResetKind(g)
+		held := byKind[kind]
+		if held == nil {
+			held = &ClaudeReset{Kind: kind}
+			byKind[kind] = held
+		}
+		held.Count = min(held.Count+*g.ResetsLeft, 999)
+		if ends != nil && (held.ExpiresAt == nil || ends.Before(*held.ExpiresAt)) {
+			held.ExpiresAt = ends
+		}
+	}
+	resets = make([]ClaudeReset, 0, len(byKind))
+	for _, held := range byKind {
+		resets = append(resets, *held)
+	}
+	sort.Slice(resets, func(i, j int) bool { return resets[i].Kind < resets[j].Kind })
+	return resets, true
+}
+
+// keepZeroKinds adds the kinds the last reading held that the website no
+// longer lists (used or expired) as none left, for claudeZeroKeep.
+func keepZeroKinds(prev *ClaudeWebReading, resets []ClaudeReset, now time.Time) []ClaudeReset {
+	if prev == nil {
+		return resets
+	}
+	listed := map[string]bool{}
+	for _, r := range resets {
+		listed[r.Kind] = true
+	}
+	for _, p := range prev.Resets {
+		if listed[p.Kind] {
+			continue
+		}
+		since := now
+		if p.ZeroSince != nil {
+			since = *p.ZeroSince
+		}
+		if now.Sub(since) >= claudeZeroKeep {
+			continue
+		}
+		resets = append(resets, ClaudeReset{Kind: p.Kind, ZeroSince: &since})
+	}
+	sort.Slice(resets, func(i, j int) bool { return resets[i].Kind < resets[j].Kind })
+	return resets
+}
+
+func claudeWebFile(dir, account, org string) string {
+	sum := sha256.Sum256([]byte(account + "|" + org))
+	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".json")
+}
+
+func readClaudeWebFile(path string) *ClaudeWebReading {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() > 1<<20 {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var r ClaudeWebReading
+	if json.Unmarshal(b, &r) != nil || r.Schema != 1 || r.AccountUUID == "" || r.OrgUUID == "" || r.ObservedAt.IsZero() {
+		return nil
+	}
+	return &r
+}
+
+// ReadClaudeWeb returns every reading kept in dir.
+func ReadClaudeWeb(dir string) []ClaudeWebReading {
+	if dir == "" {
+		return nil
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	var out []ClaudeWebReading
+	for _, f := range files {
+		if r := readClaudeWebFile(f); r != nil {
+			out = append(out, *r)
+		}
+	}
+	return out
+}
+
+// accountIn finds the signed-in account in the website's account record:
+// the first object that carries both an email address and a uuid.
+func accountIn(v any) (uuid, email string) {
+	switch t := v.(type) {
+	case map[string]any:
+		u, _ := t["uuid"].(string)
+		e, _ := t["email_address"].(string)
+		if u != "" && strings.Contains(e, "@") {
+			return u, e
+		}
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if u, e := accountIn(t[k]); u != "" {
+				return u, e
+			}
+		}
+	case []any:
+		for _, x := range t {
+			if u, e := accountIn(x); u != "" {
+				return u, e
+			}
+		}
+	}
+	return "", ""
+}
+
+// claudeSite is what one visit to the usage page found: whose account it
+// is, and the usage answer of each of its organisations.
+type claudeSite struct {
+	account, email string
+	pages          []claudeOrgPage
+}
+
+type claudeOrgPage struct {
+	org  string
+	body []byte
+}
+
+// maxClaudeOrgs bounds the organisations read for one account.
+const maxClaudeOrgs = 10
+
+// visitClaudeSite opens the Claude usage page in one of the collector's
+// browser profiles, with no visible window, and returns the answers. The
+// browser is closed again before it returns.
+func visitClaudeSite(ctx context.Context, profile string) (*claudeSite, error) {
+	if !ClaudeWebSetUp(profile) {
+		return nil, ErrNoWebSignIn
+	}
+	exe := FindBrowser(profile)
+	if exe == "" {
+		return nil, ErrNoBrowser
+	}
+	base, err := url.Parse(claudeWebBase)
+	if err != nil {
+		return nil, errors.New("Claude website address is not valid")
+	}
+	// Starting a browser on a profile that is open hands the page to the
+	// open window: the reading waits until the sign-in window is closed.
+	// A hidden reading of ours left running is stopped first.
+	if err := freeProfile(ctx, profile); err != nil {
+		return nil, err
+	}
+	portFile := filepath.Join(profile, "DevToolsActivePort")
+	os.Remove(portFile)
+	// Port 0: the browser picks a free local port and writes it to its
+	// profile. The window is placed off every screen and, on Windows,
+	// never shown at all.
+	// The three background switches keep a page that is never shown from
+	// being slowed down or put to sleep while it loads.
+	cmd := exec.Command(exe, "--remote-debugging-port=0", "--user-data-dir="+profile, "--no-first-run", "--no-default-browser-check",
+		"--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
+		"--window-position=-32000,-32000", "--window-size=1280,900", "about:blank")
+	hideCommand(cmd)
+	started := time.Now()
+	if err := cmd.Start(); err != nil {
+		return nil, errors.New("could not start the browser for the Claude website reading")
+	}
+	// The browser ends with this process (Windows), and is otherwise
+	// recognised and stopped by the next reading if this one is cut short.
+	release := bindToCollector(cmd.Process)
+	writeReaderPid(profile, cmd.Process.Pid, exe, started)
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited); clearReaderPid(profile); release() }()
+	var conn *cdpConn
+	defer func() {
+		if conn != nil {
+			closing, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			conn.call(closing, "Browser.close", nil)
+			cancel()
+			conn.ws.close()
+		}
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			cmd.Process.Kill()
+			<-exited
+		}
+	}()
+
+	port := ""
+	for port == "" {
+		if b, err := os.ReadFile(portFile); err == nil {
+			if line, _, _ := strings.Cut(string(b), "\n"); strings.TrimSpace(line) != "" {
+				port = strings.TrimSpace(line)
+				break
+			}
+		}
+		select {
+		case <-exited:
+			// A second start of a profile already open hands over to the
+			// open window and ends: the sign-in window is still open.
+			return nil, ErrWebWindowOpen
+		case <-ctx.Done():
+			return nil, errors.New("the browser did not start in time")
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	target, err := firstPage(ctx, port)
+	if err != nil {
+		return nil, err
+	}
+	ws, err := wsDial(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	conn = &cdpConn{ws: ws}
+
+	var usageRequest, org, usageURL string
+	finished, signedOut := false, false
+	leftSite := func(raw string) {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host != base.Host {
+			return
+		}
+		if strings.HasPrefix(u.Path, "/login") || strings.HasPrefix(u.Path, "/logout") {
+			signedOut = true
+		}
+	}
+	conn.onEvent = func(method string, params json.RawMessage) {
+		switch method {
+		case "Network.responseReceived":
+			var p struct {
+				RequestID string `json:"requestId"`
+				Response  struct {
+					URL    string `json:"url"`
+					Status int    `json:"status"`
+				} `json:"response"`
+			}
+			if json.Unmarshal(params, &p) != nil || usageRequest != "" || p.Response.Status != http.StatusOK {
+				return
+			}
+			u, err := url.Parse(p.Response.URL)
+			if err != nil || u.Host != base.Host {
+				return
+			}
+			if m := claudeWebUsagePath.FindStringSubmatch(u.Path); m != nil {
+				usageRequest, org, usageURL = p.RequestID, m[1], p.Response.URL
+			}
+		case "Network.loadingFinished":
+			var p struct {
+				RequestID string `json:"requestId"`
+			}
+			if json.Unmarshal(params, &p) == nil && usageRequest != "" && p.RequestID == usageRequest {
+				finished = true
+			}
+		case "Page.frameNavigated":
+			var p struct {
+				Frame struct {
+					ParentID string `json:"parentId"`
+					URL      string `json:"url"`
+				} `json:"frame"`
+			}
+			if json.Unmarshal(params, &p) == nil && p.Frame.ParentID == "" {
+				leftSite(p.Frame.URL)
+			}
+		case "Page.navigatedWithinDocument":
+			var p struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(params, &p) == nil {
+				leftSite(p.URL)
+			}
+		}
+	}
+	for _, domain := range []string{"Network.enable", "Page.enable"} {
+		if _, err := conn.call(ctx, domain, nil); err != nil {
+			return nil, err
+		}
+	}
+	// The page is told it has the focus, as a page in a window would.
+	conn.call(ctx, "Emulation.setFocusEmulationEnabled", map[string]bool{"enabled": true})
+	if _, err := conn.call(ctx, "Page.navigate", map[string]string{"url": claudeWebBase + "/settings/usage"}); err != nil {
+		return nil, err
+	}
+	if err := conn.wait(ctx, func() bool { return finished || signedOut }); err != nil {
+		if signedOut {
+			return nil, ErrWebSignedOut
+		}
+		return nil, errors.New("the Claude usage page did not load its usage in time" + whereStuck(conn))
+	}
+	if signedOut && !finished {
+		return nil, ErrWebSignedOut
+	}
+	raw, err := conn.call(ctx, "Network.getResponseBody", map[string]string{"requestId": usageRequest})
+	if err != nil {
+		return nil, err
+	}
+	var got struct {
+		Body   string `json:"body"`
+		Base64 bool   `json:"base64Encoded"`
+	}
+	if json.Unmarshal(raw, &got) != nil {
+		return nil, errors.New("the Claude usage answer could not be read")
+	}
+	body := []byte(got.Body)
+	if got.Base64 {
+		if body, err = base64.StdEncoding.DecodeString(got.Body); err != nil {
+			return nil, errors.New("the Claude usage answer could not be read")
+		}
+	}
+	if _, ok := ClaudeWebResets(body, time.Now()); !ok {
+		return nil, errors.New("the Claude usage answer carried no reset list")
+	}
+	evaluate := func(expression string) (string, error) {
+		raw, err := conn.call(ctx, "Runtime.evaluate", map[string]any{"expression": expression, "awaitPromise": true, "returnByValue": true})
+		if err != nil {
+			return "", err
+		}
+		var evaluated struct {
+			Result struct {
+				Value string `json:"value"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(raw, &evaluated) != nil {
+			return "", errors.New("the browser sent an unreadable answer")
+		}
+		return evaluated.Result.Value, nil
+	}
+	fetch := func(path string) string {
+		b, _ := json.Marshal(path)
+		return `fetch(` + string(b) + `, {credentials: 'include', headers: {accept: 'application/json'}}).then(r => r.ok ? r.text() : '').catch(() => '')`
+	}
+	// Whose page it is: the website's own account record, asked for by
+	// the page itself.
+	value, err := evaluate(fetch("/api/account"))
+	if err != nil {
+		return nil, err
+	}
+	var record any
+	if json.Unmarshal([]byte(value), &record) != nil {
+		return nil, errors.New("the Claude website did not say whose usage this is")
+	}
+	account, email := accountIn(record)
+	if account == "" {
+		return nil, errors.New("the Claude website did not say whose usage this is")
+	}
+	site := &claudeSite{account: account, email: email, pages: []claudeOrgPage{{org, body}}}
+	// The account's other organisations: the same request the page makes
+	// when the organisation is switched. One that has no Claude plan (an
+	// API organisation) answers without a reset list and is left out.
+	u, err := url.Parse(usageURL)
+	if err != nil {
+		return site, nil
+	}
+	for _, other := range orgsIn(record) {
+		if other == org || len(site.pages) >= maxClaudeOrgs {
+			continue
+		}
+		u.Path = "/api/organizations/" + other + "/usage"
+		value, err := evaluate(fetch(u.RequestURI()))
+		if err != nil {
+			break
+		}
+		if _, ok := ClaudeWebResets([]byte(value), time.Now()); ok {
+			site.pages = append(site.pages, claudeOrgPage{other, []byte(value)})
+		}
+	}
+	return site, nil
+}
+
+// whereStuck says, for the log, which page the browser showed when the usage
+// did not arrive (a browser check, an error page): its path and title.
+func whereStuck(conn *cdpConn) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	raw, err := conn.call(ctx, "Runtime.evaluate", map[string]any{"expression": `location.pathname + "\n" + document.title`, "returnByValue": true})
+	if err != nil {
+		return ""
+	}
+	var got struct {
+		Result struct {
+			Value string `json:"value"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &got) != nil || got.Result.Value == "" {
+		return ""
+	}
+	path, title, _ := strings.Cut(got.Result.Value, "\n")
+	clip := func(s string) string {
+		if strings.Contains(s, "@") {
+			return ""
+		}
+		if r := []rune(s); len(r) > 60 {
+			return string(r[:60])
+		}
+		return s
+	}
+	return fmt.Sprintf(" (the page was %s, %q)", clip(path), clip(title))
+}
+
+var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// orgsIn lists the organisations in the website's account record: every
+// "organization" object's uuid, in order, once each.
+func orgsIn(v any) []string {
+	var out []string
+	seen := map[string]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case map[string]any:
+			if o, ok := t["organization"].(map[string]any); ok {
+				if id, _ := o["uuid"].(string); uuidRE.MatchString(id) && !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+			}
+			keys := make([]string, 0, len(t))
+			for k := range t {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(t[k])
+			}
+		case []any:
+			for _, x := range t {
+				walk(x)
+			}
+		}
+	}
+	walk(v)
+	return out
+}
+
+// firstPage returns the debugging address of the browser's first page.
+func firstPage(ctx context.Context, port string) (string, error) {
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+port+"/json/list", nil)
+		if err != nil {
+			return "", errors.New("the browser gave an unusable port")
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			var targets []struct {
+				Type string `json:"type"`
+				WS   string `json:"webSocketDebuggerUrl"`
+			}
+			err := json.NewDecoder(resp.Body).Decode(&targets)
+			resp.Body.Close()
+			if err == nil {
+				for _, t := range targets {
+					if t.Type == "page" && t.WS != "" {
+						return t.WS, nil
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.New("the browser opened no page in time")
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}

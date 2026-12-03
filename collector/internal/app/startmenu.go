@@ -185,6 +185,11 @@ func (a *App) upgradeDesktopEntries(cfg *store.Config) {
 		a.Log.Printf("app: applications entry written: %s", p)
 	}
 	a.upgradeStartMenu(cfg)
+	if changed, err := a.registerLinks(); err != nil {
+		a.Log.Printf("app: %s: link: %v", LinkScheme, err)
+	} else if changed {
+		a.Log.Printf("app: %s: link registered", LinkScheme)
+	}
 }
 
 // upgradeStartMenu brings the Windows Start-menu entry up to date: an

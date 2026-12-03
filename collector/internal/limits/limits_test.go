@@ -366,3 +366,84 @@ func TestClaudeHeldResetRecord(t *testing.T) {
 		}
 	}
 }
+
+// The website's reset list goes on the signed-in login's line, one row per
+// kind, and replaces Claude Code's own "at least one" record.
+func TestClaudeSiteResets(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	hash := func(p, id string) string { return "a_" + id }
+	home, site := t.TempDir(), t.TempDir()
+	record := fmt.Sprintf(`, "unusedLimitResetStatusCache": {"accountUuid": "acct-1", "holdsUnusedReset": true, "checkedAt": %d, "validUntil": %d}`,
+		now.Add(-time.Hour).UnixMilli(), now.Add(24*time.Hour).UnixMilli())
+	body := `{"oauthAccount": {"accountUuid": "acct-1", "organizationUuid": "org-1", "organizationType": "claude_max", "planDisplayName": "Ultra", "emailAddress": "person@example.com"}` + record + `}`
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, account, org string, at time.Time, resets string) {
+		t.Helper()
+		reading := fmt.Sprintf(`{"schema":1,"accountUuid":%q,"email":"Other@Example.com","organizationUuid":%q,"observedAt":%q,"resets":%s}`, account, org, at.Format(time.RFC3339), resets)
+		if err := os.WriteFile(filepath.Join(site, name), []byte(reading), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collect := func() map[string]model.LimitSnapshot {
+		rows := map[string]model.LimitSnapshot{}
+		for _, r := range Collect(&sources.Env{Home: home, HashID: hash, ClaudeSite: site, Machine: "Studio PC"}) {
+			if r.Window == "resets" {
+				rows[r.Acct+"/"+r.Scope] = r
+			}
+		}
+		return rows
+	}
+	if rows := collect(); len(rows) != 1 || rows["a_acct-1/"].Status != "some" {
+		t.Fatalf("no reading yet: %+v", rows)
+	}
+	soon, far := now.Add(8*24*time.Hour), now.Add(500*24*time.Hour)
+	write("mine.json", "acct-1", "org-1", now.Add(-10*time.Minute), fmt.Sprintf(
+		`[{"kind":"Fable","count":2,"expiresAt":%q},{"kind":"Weekly","count":1,"expiresAt":%q},{"kind":"Full","count":0,"zeroSince":%q},{"kind":"5-hour","count":1,"expiresAt":%q}]`,
+		soon.Format(time.RFC3339), soon.Format(time.RFC3339), now.Format(time.RFC3339), far.Format(time.RFC3339)))
+	write("other.json", "acct-2", "org-2", now.Add(-10*time.Minute), `[{"kind":"Weekly","count":3}]`)
+	write("old.json", "acct-3", "org-3", now.Add(-15*24*time.Hour), `[{"kind":"Weekly","count":1}]`)
+	// Removed: no longer read here. Only its reader row is sent, saying so.
+	gone := fmt.Sprintf(`{"schema":1,"accountUuid":"acct-4","organizationUuid":"org-4","observedAt":%q,"attemptAt":%q,"reader":"removed","resets":[{"kind":"Weekly","count":1}]}`,
+		now.Add(-48*time.Hour).Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339))
+	os.WriteFile(filepath.Join(site, "gone.json"), []byte(gone), 0o600)
+	rows := collect()
+	if len(rows) != 8 {
+		t.Fatalf("rows: %d %+v", len(rows), rows)
+	}
+	// One reader row per account and organisation: this machine, how its
+	// last attempt went, and when; a count of 0, so it adds no reset.
+	for acct, state := range map[string]string{"a_acct-1": "ok", "a_acct-2": "ok", "a_acct-4": "removed"} {
+		r, ok := rows[acct+"/reader"]
+		if !ok || r.Status != state || r.Detail != "Studio PC" || r.Count == nil || *r.Count != 0 || r.ResetsAt != nil {
+			t.Fatalf("reader row of %s: %+v", acct, r)
+		}
+	}
+	if r := rows["a_acct-4/reader"]; !r.ObservedAt.Equal(now.Add(-time.Hour)) {
+		t.Fatalf("a reader row's time is its last attempt: %+v", r)
+	}
+	if _, ok := rows["a_acct-4/Weekly"]; ok {
+		t.Fatal("a removed reading still sent its resets")
+	}
+	fable := rows["a_acct-1/Fable"]
+	if fable.Count == nil || *fable.Count != 2 || fable.Status != "" || fable.ResetsAt == nil || !fable.ResetsAt.Equal(soon) || fable.Org != "a_org|org-1" ||
+		fable.OrgKind == "" || fable.Plan != "Ultra" || fable.Source != model.SourceClaudeCode || !fable.ObservedAt.Equal(now.Add(-10*time.Minute)) {
+		t.Fatalf("Fable: %+v", fable)
+	}
+	if full := rows["a_acct-1/Full"]; full.Count == nil || *full.Count != 0 || full.ResetsAt != nil {
+		t.Fatalf("a kind with none left: %+v", full)
+	}
+	// An expiry further off than the server accepts is left out, not sent.
+	if five := rows["a_acct-1/5-hour"]; *five.Count != 1 || five.ResetsAt != nil {
+		t.Fatalf("far expiry: %+v", five)
+	}
+	// Another account's reading: its own email, no plan or kind of organisation.
+	other := rows["a_acct-2/Weekly"]
+	if *other.Count != 3 || other.Label != "Other@Example.com" || other.OrgKind != "" || other.Plan != "" || other.Org != "a_org|org-2" {
+		t.Fatalf("another account: %+v", other)
+	}
+	if mine := rows["a_acct-1/Weekly"]; mine.Label == "Other@Example.com" {
+		t.Fatalf("the login's row took the website's spelling of the email: %+v", mine)
+	}
+}

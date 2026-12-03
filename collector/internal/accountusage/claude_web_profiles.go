@@ -1,0 +1,404 @@
+package accountusage
+
+// The collector's Claude browser profiles: one per Claude account, since a
+// browser profile is signed in to one claude.ai account at a time. They live
+// in <collector home>/browser: "claude" is number 1, "claude-2" number 2,
+// and so on. Each keeps, beside the browser's own files, which browser made
+// it (browserFile) and how its last reading went (readerFile).
+//
+// Across a fleet nothing is assigned: each machine reads the profiles it
+// holds, and the server keeps the newest reading of each account, so an
+// account may be signed in on one machine or on several. The dashboard
+// shows, for each Claude account, which machines read it and whether their
+// sign-in still works.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// readerFile holds a profile's ClaudeReader.
+const readerFile = "tokenmaxr-reader.json"
+
+// How often each profile is read, and how soon again after a failure that
+// will probably pass (a slow page). Signed out, it is tried hourly: the
+// owner may have signed in again meanwhile.
+const (
+	ClaudeWebEvery = time.Hour
+	claudeWebRetry = 10 * time.Minute
+	// claudeWebEach bounds one profile's reading; claudeWebLeave is the
+	// time a round leaves itself before starting another profile.
+	claudeWebEach  = 25 * time.Second
+	claudeWebLeave = 12 * time.Second
+)
+
+// ErrNothingDue: no profile was due for a reading this round.
+var ErrNothingDue = errors.New("no Claude sign-in due for a reading")
+
+// ClaudeReader is a profile's own record of its readings.
+type ClaudeReader struct {
+	AccountUUID string   `json:"accountUuid,omitempty"`
+	Email       string   `json:"email,omitempty"`
+	Orgs        []string `json:"organizations,omitempty"`
+	// State is how the last attempt went: "" (never), ReaderOK,
+	// ReaderSignedOut or "error" (with Error).
+	State     string    `json:"state,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	AttemptAt time.Time `json:"attemptAt,omitzero"`
+	ReadAt    time.Time `json:"readAt,omitzero"`
+	// Wanted is the account a sign-in window was opened for (the
+	// dashboard's button names it), kept until an account is signed in.
+	Wanted string `json:"wanted,omitempty"`
+	// SignInAt is when a sign-in window was last opened: the profile is
+	// read as soon as that window is closed.
+	SignInAt time.Time `json:"signInAt,omitzero"`
+}
+
+// ClaudeProfile is one of the collector's Claude browser profiles.
+type ClaudeProfile struct {
+	Slot int
+	Dir  string
+	ClaudeReader
+	// InUse: a browser window is open on it (the sign-in window).
+	InUse bool
+}
+
+var profileName = regexp.MustCompile(`^claude(?:-([1-9][0-9]{0,2}))?$`)
+
+func claudeProfileDir(browserDir string, slot int) string {
+	if slot == 1 {
+		return filepath.Join(browserDir, "claude")
+	}
+	return filepath.Join(browserDir, "claude-"+strconv.Itoa(slot))
+}
+
+// ClaudeProfiles lists the profiles set up in browserDir, by number.
+func ClaudeProfiles(browserDir string) []ClaudeProfile {
+	entries, _ := os.ReadDir(browserDir)
+	var out []ClaudeProfile
+	for _, e := range entries {
+		m := profileName.FindStringSubmatch(e.Name())
+		if m == nil || !e.IsDir() {
+			continue
+		}
+		slot := 1
+		if m[1] != "" {
+			slot, _ = strconv.Atoi(m[1])
+		}
+		dir := filepath.Join(browserDir, e.Name())
+		if slot < 1 || !ClaudeWebSetUp(dir) {
+			continue
+		}
+		out = append(out, ClaudeProfile{Slot: slot, Dir: dir, ClaudeReader: readReader(dir), InUse: profileInUse(dir)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Slot < out[j].Slot })
+	return out
+}
+
+// ClaudeProfileFor returns profile number slot.
+func ClaudeProfileFor(browserDir string, slot int) (ClaudeProfile, error) {
+	for _, p := range ClaudeProfiles(browserDir) {
+		if p.Slot == slot {
+			return p, nil
+		}
+	}
+	return ClaudeProfile{}, fmt.Errorf("there is no Claude sign-in number %d here", slot)
+}
+
+// AddClaudeProfile opens a sign-in window for the account email ("" for
+// any): in the profile that reads it already, else in one that was never
+// signed in (so a window closed unused leaves no trail of empty profiles),
+// else in a new one, numbered with the lowest free number.
+func AddClaudeProfile(browserDir, email string) (ClaudeProfile, error) {
+	return SignInFor(browserDir, email, "", nil, time.Now())
+}
+
+// SignInFor opens a sign-in window for the Claude account the dashboard's
+// button names: acct, the account as the fleet hashes it (hashOf hashes a
+// profile's account the same way; nil or "" to match by email only), and
+// its email. The profile chosen is the one that reads that account, else
+// one opened for it before and not signed in yet, else one never signed in
+// whose window is closed, else a new one.
+func SignInFor(browserDir, email, acct string, hashOf func(accountUUID string) string, now time.Time) (ClaudeProfile, error) {
+	profiles := ClaudeProfiles(browserDir)
+	pick := -1
+	match := func(ok func(p ClaudeProfile) bool) {
+		for i, p := range profiles {
+			if pick < 0 && ok(p) {
+				pick = i
+			}
+		}
+	}
+	if acct != "" && hashOf != nil {
+		match(func(p ClaudeProfile) bool { return p.AccountUUID != "" && hashOf(p.AccountUUID) == acct })
+	}
+	if email != "" {
+		match(func(p ClaudeProfile) bool { return strings.EqualFold(p.Email, email) })
+		match(func(p ClaudeProfile) bool { return p.AccountUUID == "" && strings.EqualFold(p.Wanted, email) })
+	}
+	match(func(p ClaudeProfile) bool { return p.AccountUUID == "" && !p.InUse && (p.Wanted == "" || email != "") })
+	var p ClaudeProfile
+	if pick >= 0 {
+		p = profiles[pick]
+	} else {
+		taken := map[int]bool{}
+		for _, x := range profiles {
+			taken[x.Slot] = true
+		}
+		slot := 1
+		for taken[slot] {
+			slot++
+		}
+		if slot > 999 {
+			return ClaudeProfile{}, errors.New("too many Claude sign-ins")
+		}
+		p = ClaudeProfile{Slot: slot, Dir: claudeProfileDir(browserDir, slot)}
+		// A folder left by an earlier profile that was never set up.
+		os.RemoveAll(p.Dir)
+	}
+	if email == "" {
+		email = p.Email
+	}
+	if err := openSignIn(p, email, now); err != nil {
+		return ClaudeProfile{}, err
+	}
+	p.InUse = true
+	return p, nil
+}
+
+// openSignIn opens profile p's sign-in window for email, noting it so that
+// the profile is read as soon as the window is closed.
+func openSignIn(p ClaudeProfile, email string, now time.Time) error {
+	if err := ClaudeWebLogin(p.Dir, email, p.Slot); err != nil {
+		return err
+	}
+	r := readReader(p.Dir)
+	if r.AccountUUID == "" && email != "" {
+		r.Wanted = email
+	}
+	r.SignInAt = now.UTC().Truncate(time.Second)
+	writeReader(p.Dir, r)
+	return nil
+}
+
+// SignInClaudeProfile opens profile number slot's sign-in window again (a
+// window already open gets the page as a new tab, and comes to the front).
+func SignInClaudeProfile(browserDir string, slot int) error {
+	p, err := ClaudeProfileFor(browserDir, slot)
+	if err != nil {
+		return err
+	}
+	email := p.Email
+	if email == "" {
+		email = p.Wanted
+	}
+	return openSignIn(p, email, time.Now())
+}
+
+// RemoveClaudeProfile deletes profile number slot, and with it the sign-in,
+// and says, for the accounts and organisations it read, that it reads them
+// no more.
+func RemoveClaudeProfile(browserDir, outDir string, slot int, now time.Time) error {
+	p, err := ClaudeProfileFor(browserDir, slot)
+	if err != nil {
+		return err
+	}
+	if p.InUse {
+		return errors.New("close its browser window first")
+	}
+	if err := os.RemoveAll(p.Dir); err != nil {
+		return errors.New("could not remove the browser profile folder")
+	}
+	still := readByOthers(browserDir)
+	if p.AccountUUID != "" && !still[p.AccountUUID] {
+		markReadings(outDir, p.AccountUUID, nil, ReaderRemoved, now)
+	}
+	return nil
+}
+
+// readByOthers is the accounts the remaining profiles read.
+func readByOthers(browserDir string) map[string]bool {
+	out := map[string]bool{}
+	for _, p := range ClaudeProfiles(browserDir) {
+		if p.AccountUUID != "" {
+			out[p.AccountUUID] = true
+		}
+	}
+	return out
+}
+
+func readReader(dir string) ClaudeReader {
+	var r ClaudeReader
+	if b, err := os.ReadFile(filepath.Join(dir, readerFile)); err == nil && len(b) < 64<<10 {
+		json.Unmarshal(b, &r)
+	}
+	return r
+}
+
+func writeReader(dir string, r ClaudeReader) {
+	if b, err := json.Marshal(r); err == nil {
+		writeAtomic(filepath.Join(dir, readerFile), append(b, '\n'))
+	}
+}
+
+// markReadings records an attempt's outcome on the kept readings of account
+// (all its organisations, or only those in orgs), without changing what
+// they found.
+func markReadings(outDir, account string, orgs []string, state string, at time.Time) {
+	only := map[string]bool{}
+	for _, o := range orgs {
+		only[o] = true
+	}
+	files, _ := filepath.Glob(filepath.Join(outDir, "*.json"))
+	for _, f := range files {
+		r := readClaudeWebFile(f)
+		if r == nil || r.AccountUUID != account || (len(only) > 0 && !only[r.OrgUUID]) {
+			continue
+		}
+		r.Reader, r.AttemptAt = state, at.UTC().Truncate(time.Second)
+		if b, err := json.Marshal(r); err == nil {
+			writeAtomic(f, append(b, '\n'))
+		}
+	}
+}
+
+// RefreshClaudeWeb reads one profile now: every organisation of its account
+// to a file in outDir, and the outcome to the profile's own record.
+func RefreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time) ([]ClaudeWebReading, error) {
+	prev := readReader(profile)
+	site, err := visitClaudeSite(ctx, profile)
+	at := now.UTC().Truncate(time.Second)
+	r := prev
+	r.AttemptAt = at
+	switch {
+	case errors.Is(err, ErrNoWebSignIn), errors.Is(err, ErrNoBrowser), errors.Is(err, ErrWebWindowOpen), errors.Is(err, ErrWebBusy):
+		return nil, err // nothing was tried
+	case errors.Is(err, ErrWebSignedOut):
+		r.State, r.Error = ReaderSignedOut, ""
+		writeReader(profile, r)
+		if prev.AccountUUID != "" {
+			markReadings(outDir, prev.AccountUUID, prev.Orgs, ReaderSignedOut, at)
+		}
+		return nil, err
+	case err != nil:
+		r.State, r.Error = "error", err.Error()
+		writeReader(profile, r)
+		return nil, err
+	}
+	var out []ClaudeWebReading
+	var orgs []string
+	for _, page := range site.pages {
+		resets, ok := ClaudeWebResets(page.body, at)
+		if !ok {
+			continue
+		}
+		file := claudeWebFile(outDir, site.account, page.org)
+		reading := ClaudeWebReading{Schema: 1, AccountUUID: site.account, Email: site.email, OrgUUID: page.org, ObservedAt: at,
+			Resets: keepZeroKinds(readClaudeWebFile(file), resets, at), Reader: ReaderOK, AttemptAt: at}
+		b, err := json.Marshal(reading)
+		if err != nil {
+			return nil, errors.New("the Claude website reading could not be encoded")
+		}
+		if err := writeAtomic(file, append(b, '\n')); err != nil {
+			return nil, errors.New("could not write the Claude website reading")
+		}
+		out = append(out, reading)
+		orgs = append(orgs, page.org)
+	}
+	// What this profile read before and reads no more: another account
+	// signed in here, or an organisation the account has left.
+	if prev.AccountUUID != "" && prev.AccountUUID != site.account {
+		markReadings(outDir, prev.AccountUUID, prev.Orgs, ReaderRemoved, at)
+	} else if gone := missing(prev.Orgs, orgs); len(gone) > 0 {
+		markReadings(outDir, site.account, gone, ReaderRemoved, at)
+	}
+	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at}
+	writeReader(profile, r)
+	return out, nil
+}
+
+func missing(was, now []string) []string {
+	have := map[string]bool{}
+	for _, o := range now {
+		have[o] = true
+	}
+	var out []string
+	for _, o := range was {
+		if !have[o] {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// due reports whether profile p should be read at now.
+func (p ClaudeProfile) due(now time.Time) bool {
+	if p.InUse {
+		return false
+	}
+	if p.AttemptAt.IsZero() || p.AttemptAt.After(now) || p.SignInAt.After(p.AttemptAt) {
+		return true
+	}
+	wait := ClaudeWebEvery
+	if p.State == "error" {
+		wait = claudeWebRetry
+	}
+	return now.Sub(p.AttemptAt) >= wait
+}
+
+// RefreshClaudeWebAll reads every profile that is due, longest-waiting
+// first, one at a time, while ctx leaves time for another. The rest wait for
+// the next round. It returns nil when every reading worked, else one line
+// naming each that did not.
+func RefreshClaudeWebAll(ctx context.Context, browserDir, outDir string, now time.Time) error {
+	profiles := ClaudeProfiles(browserDir)
+	if len(profiles) == 0 {
+		return ErrNoWebSignIn
+	}
+	sort.SliceStable(profiles, func(i, j int) bool { return profiles[i].AttemptAt.Before(profiles[j].AttemptAt) })
+	var failed []string
+	ran := false
+	for _, p := range profiles {
+		if !p.due(now) {
+			continue
+		}
+		ran = true
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) < claudeWebLeave {
+			break
+		}
+		one, cancel := context.WithTimeout(ctx, claudeWebEach)
+		_, err := RefreshClaudeWeb(one, p.Dir, outDir, now)
+		cancel()
+		if err == nil || errors.Is(err, ErrWebWindowOpen) || errors.Is(err, ErrWebBusy) {
+			continue
+		}
+		who := p.Email
+		if who == "" {
+			who = "not signed in yet"
+			if p.Wanted != "" {
+				who += ", for " + p.Wanted
+			}
+		}
+		if errors.Is(err, ErrWebSignedOut) {
+			failed = append(failed, fmt.Sprintf("#%d (%s) signed out", p.Slot, who))
+			continue
+		}
+		failed = append(failed, fmt.Sprintf("#%d (%s): %v", p.Slot, who, err))
+	}
+	if len(failed) > 0 {
+		return errors.New(strings.Join(failed, "; "))
+	}
+	if !ran {
+		return ErrNothingDue
+	}
+	return nil
+}

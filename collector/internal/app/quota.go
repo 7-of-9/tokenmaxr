@@ -24,10 +24,25 @@ const quotaRefreshEvery = 5 * time.Minute
 // quotaRefreshTimeout bounds one round; clients answer in about 1-2 s.
 const quotaRefreshTimeout = 25 * time.Second
 
-var quotaProviders = []struct{ provider, source string }{
-	{model.ProviderAnthropic, model.SourceClaudeCode},
-	{model.ProviderOpenAI, model.SourceCodex},
-	{model.ProviderXAI, model.SourceGrokCLI},
+// claudeSite is the reading of the Claude website's usage page: the unused
+// limit resets each account holds, which Anthropic lists nowhere else
+// (accountusage/claude_web*.go). Each of the collector's Claude browser
+// profiles keeps its own hourly turn (owner direction 2026-12-03), so the
+// round looks every minute for one that is due; it runs only once a
+// profile has been set up ("claude-web add").
+const (
+	claudeSite      = "anthropic-site"
+	claudeSiteEvery = time.Minute
+)
+
+var quotaProviders = []struct {
+	provider, source string
+	every            time.Duration
+}{
+	{model.ProviderAnthropic, model.SourceClaudeCode, quotaRefreshEvery},
+	{model.ProviderOpenAI, model.SourceCodex, quotaRefreshEvery},
+	{model.ProviderXAI, model.SourceGrokCLI, quotaRefreshEvery},
+	{claudeSite, model.SourceClaudeCode, claudeSiteEvery},
 }
 
 // errQuotaNotInUse: the client shows no sign of use in this home, so it is
@@ -35,7 +50,8 @@ var quotaProviders = []struct{ provider, source string }{
 var errQuotaNotInUse = errors.New("not in use")
 
 func quietQuotaErr(err error) bool {
-	return errors.Is(err, errQuotaNotInUse) || errors.Is(err, accountusage.ErrNoClaude) ||
+	return errors.Is(err, errQuotaNotInUse) || errors.Is(err, accountusage.ErrNoClaude) || errors.Is(err, accountusage.ErrNoWebSignIn) ||
+		errors.Is(err, accountusage.ErrNothingDue) ||
 		errors.Is(err, accountusage.ErrNoGrok) || errors.Is(err, accountusage.ErrNoClient)
 }
 
@@ -59,6 +75,8 @@ func (a *App) refreshQuotaWithClient(ctx context.Context, provider string) error
 			return errQuotaNotInUse
 		}
 		return accountusage.RefreshCodex(ctx, a.UserHome, a.CodexHome, paths.CodexQuota(a.Home), a.Now())
+	case claudeSite:
+		return accountusage.RefreshClaudeWebAll(ctx, paths.Browser(a.Home), paths.ClaudeSite(a.Home), a.Now())
 	case model.ProviderXAI:
 		if !exists(filepath.Join(a.UserHome, ".grok", "logs")) {
 			return errQuotaNotInUse
@@ -84,12 +102,23 @@ func (a *App) refreshQuotas(ctx context.Context, cfg *store.Config, st *store.St
 		st.QuotaRefreshed = map[string]time.Time{}
 	}
 	type due struct{ provider, source string }
+	label := func(d due) string {
+		if d.provider == claudeSite {
+			return "claude website"
+		}
+		return d.source
+	}
 	var run []due
 	for _, p := range quotaProviders {
 		if !cfg.SourceEnabled(p.source) {
 			continue
 		}
-		if last := st.QuotaRefreshed[p.provider]; !last.IsZero() && now.Sub(last) < quotaRefreshEvery && !last.After(now) {
+		// Not stamped until it is set up, so the first reading follows
+		// the sign-in at once.
+		if p.provider == claudeSite && len(accountusage.ClaudeProfiles(paths.Browser(a.Home))) == 0 {
+			continue
+		}
+		if last := st.QuotaRefreshed[p.provider]; !last.IsZero() && now.Sub(last) < p.every && !last.After(now) {
 			continue
 		}
 		st.QuotaRefreshed[p.provider] = now
@@ -113,7 +142,7 @@ func (a *App) refreshQuotas(ctx context.Context, cfg *store.Config, st *store.St
 			defer wg.Done()
 			t0 := time.Now()
 			err := a.RefreshQuota(ctx, p.provider)
-			results[i] = result{p.source, err, time.Since(t0)}
+			results[i] = result{label(p), err, time.Since(t0)}
 		}()
 	}
 	wg.Wait()

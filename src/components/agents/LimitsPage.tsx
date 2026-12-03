@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import LoadingIndicator from '../LoadingIndicator'
-import { money, resetCount, activityKey, activityReading, mockActivity, type AccountActivity, accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, mockLimits, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, scopedWeekMeters, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
+import { money, resetCount, signInLink, activityKey, activityReading, mockActivity, type AccountActivity, accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, mockLimits, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, scopedWeekMeters, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
 import TokensShell from './TokensShell'
 import AuthGate from './AuthGate'
 import { LOCAL_PREFS, useTokensSite, type SitePrefs } from './site'
@@ -277,9 +277,40 @@ const RESET_PAGE: Partial<Record<Account['provider'], { url: string; site: strin
  * clipped; the first use-by date before it is a note that drops out whole when the line is short. Amber in the last
  * two days; each kind and its own date on hover.
  */
+const READ_AT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+/** Only the Windows collector registers its tokenmaxr: link so far; elsewhere the note gives the command instead. */
+const SIGN_IN_LINKS = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)
+
+/**
+ * Who reads a Claude account's limit resets from claude.ai, as a button beside the reset button when nobody does,
+ * when every reader's sign-in has lapsed, or when its machine has gone quiet; nothing while one reads it (owner
+ * direction 2026-12-03: one browser profile per account, spread over the fleet as he likes). The button is the
+ * collector's own link: the collector on this computer opens a Chrome window that names the account to sign in as.
+ */
+function ReaderNote({ account }: { account: Account }) {
+  if (account.provider !== 'anthropic' || !account.email || account.readers.some(r => r.state === 'ok')) return null
+  const who = account.email
+  const signedOut = account.readers.filter(r => r.state === 'signed-out')
+  const latest = account.readers.reduce((at, r) => Math.max(at, r.at), 0)
+  const [text, why] = account.readers.length === 0
+    ? ['sign in', `No collector reads this account's limit resets from claude.ai yet.`]
+    : signedOut.length
+      ? ['sign in again', `${signedOut.map(r => r.machine).join(', ')}: signed out of claude.ai as ${who}.`]
+      : [`not read since ${DAY_MONTH.format(new Date(latest))}`, `Last read on ${account.readers.map(r => r.machine).join(', ')} at ${READ_AT.format(new Date(latest))}: is its collector running?`]
+  const warn = account.readers.length ? ' is-warn' : ''
+  if (!SIGN_IN_LINKS) {
+    const tip = `${why} On a computer with tokenmaxr, run \`tokenmaxr claude-web add ${who}\` and sign in as ${who} in the window it opens.`
+    return <span className={`limits-reader${warn}`} title={tip} role="note" aria-label={tip}>{text}</span>
+  }
+  const tip = `${why} Click to sign in to claude.ai as ${who} once, in a Chrome window that tokenmaxr (0.4.35 or later) opens on this computer; it then reads this account's limit resets every hour. Chrome asks before it opens tokenmaxr.`
+  return <a className={`limits-reader is-link${warn}`} href={signInLink(account)} title={tip} aria-label={tip}>{text}</a>
+}
+
 function ResetsTag({ account, now }: { account: Account; now: number }) {
   const count = resetCount(account)
-  if (count === 0) return null
+  const note = <ReaderNote account={account} />
+  if (count === 0) return <span className="limits-resets-group">{note}</span>
   const first = account.resets[0].expiresAt
   // Claude Code records only that a reset is held, not how many: "1+".
   const atLeast = account.resets.some(held => held.atLeast)
@@ -292,17 +323,21 @@ function ResetsTag({ account, now }: { account: Account; now: number }) {
     atLeast ? `at least ${count} limit reset${count === 1 ? '' : 's'} available` : `${count} limit reset${count === 1 ? '' : 's'} available`,
     kinds,
     page ? `opens ${page.site}: be signed in there as ${account.email || 'this account'} to use one` : '',
+    account.readers.length ? `read from claude.ai on ${account.readers.map(r => `${r.machine} ${READ_AT.format(new Date(r.at))}`).join(', ')}` : '',
   ].filter(Boolean).join(' · ')
   const soon = first !== null && first - now < 2 * 86_400_000 ? ' is-soon' : ''
-  const body = <>
-    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" /></svg>
-    <strong>{count}{atLeast ? '+' : ''}</strong> reset{count === 1 && !atLeast ? '' : 's'}
-  </>
+  // Each kind by name when the source names them ("2 Fable · 1 Weekly", "2 Full resets"); else the count alone.
+  const named = account.resets.map(held => ({ held, name: held.atLeast ? '' : held.kind.replace(/\s*resets?$/i, '').trim() }))
+  const icon = <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" /></svg>
+  const body = named.every(({ name }) => name)
+    ? <>{icon}{named.map(({ held, name }, i) => <span key={held.key}>{i > 0 && <span className="limits-resets__sep" aria-hidden="true">·</span>}<strong>{held.count}</strong> {name}</span>)}{named.length === 1 && ` reset${count === 1 ? '' : 's'}`}</>
+    : <>{icon}<span><strong>{count}{atLeast ? '+' : ''}</strong> reset{count === 1 && !atLeast ? '' : 's'}</span></>
   // The button comes first so that, drawn right to left, it is the date that drops out when both do not fit.
   return <span className="limits-resets-group">
     {page
       ? <a className={`limits-resets${soon}`} href={page.url} target="_blank" rel="noreferrer noopener" title={tip} aria-label={tip}>{body}</a>
       : <span className={`limits-resets${soon}`} title={tip} role="img" aria-label={tip}>{body}</span>}
+    {note}
     {first !== null && <span className={`limits-resets-by${soon}`} title={tip} aria-hidden="true">use by {DAY_MONTH.format(new Date(first))}</span>}
   </span>
 }

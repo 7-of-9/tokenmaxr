@@ -12,3 +12,6 @@ import (
 func desktopSession() bool {
 	return runtime.GOOS == "darwin" && os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == ""
 }
+
+// showError: the command's own error line (run's) says it.
+func showError(error) {}

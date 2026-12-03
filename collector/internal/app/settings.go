@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
 	"github.com/7-of-9/tokenmaxr/collector/internal/buildinfo"
 	"github.com/7-of-9/tokenmaxr/collector/internal/ghpub"
 	"github.com/7-of-9/tokenmaxr/collector/internal/instance"
@@ -228,6 +229,22 @@ func (s *Settings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				time.AfterFunc(restartDelay, s.restart)
 			}
 		}
+	case "api/claude/add":
+		var in struct{ Email string }
+		if s.decode(w, r, &in) {
+			var err error
+			if in.Email = strings.TrimSpace(in.Email); in.Email != "" && !linkEmail.MatchString(in.Email) {
+				err = errors.New("that is not an email address")
+			} else {
+				_, err = accountusage.AddClaudeProfile(paths.Browser(s.a.Home), in.Email)
+			}
+			s.reply(w, nil, err)
+		}
+	case "api/claude/login", "api/claude/remove", "api/claude/read":
+		var in struct{ Slot int }
+		if s.decode(w, r, &in) {
+			s.reply(w, nil, s.a.claudeSignInAction(r.Context(), strings.TrimPrefix(rest, "api/claude/"), in.Slot))
+		}
 	case "api/sync":
 		if s.changed != nil {
 			s.changed()
@@ -327,8 +344,11 @@ type settingsState struct {
 		// Tray names the tray: "system tray" or "menu bar".
 		Tray string `json:"tray"`
 	} `json:"app"`
-	Login   *webLogin `json:"login,omitempty"`
-	Connect *webTask  `json:"connect,omitempty"`
+	// Claude is this machine's Claude sign-ins: the browser profiles that
+	// read each account's limit resets from claude.ai.
+	Claude  claudeSignIns `json:"claude"`
+	Login   *webLogin     `json:"login,omitempty"`
+	Connect *webTask      `json:"connect,omitempty"`
 }
 
 func rfc(t time.Time) string {
@@ -408,6 +428,7 @@ func (s *Settings) state() (settingsState, error) {
 			g.RenamedFrom = renamedFrom(st, a.Now())
 		}
 	}
+	v.Claude = a.claudeSignIns()
 	sv := &v.Server
 	sv.URL, sv.Default = cfg.Server(), store.DefaultEndpoint
 	if serverOn(&cfg, sec) {

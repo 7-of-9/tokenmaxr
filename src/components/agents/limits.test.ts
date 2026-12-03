@@ -1,6 +1,6 @@
 // Assertions for limits.ts. Run: node --experimental-strip-types src/components/agents/limits.test.ts
 import assert from 'node:assert/strict'
-import { activityReading, accountName, money, resetCount, accountTrackingKey, buildAccounts, countdown, countdownParts, initializeTracking, mockLimits, resetClock, sortByAvailability, parsePlanOverrides, parseTracking, resetSeverity, scopedWeekMeters, severityColor, trackedChoice, weeklyMeter, type Account, type LimitRow } from './limits.ts'
+import { activityReading, accountName, money, resetCount, signInLink, accountTrackingKey, buildAccounts, countdown, countdownParts, initializeTracking, mockLimits, resetClock, sortByAvailability, parsePlanOverrides, parseTracking, resetSeverity, scopedWeekMeters, severityColor, trackedChoice, weeklyMeter, type Account, type LimitRow } from './limits.ts'
 
 const NOW = Date.parse('2026-10-01T12:00:00Z')
 const iso = (ms: number) => new Date(NOW + ms).toISOString()
@@ -510,13 +510,51 @@ console.log('limits.test.ts: ok')
   ], NOW)
   assert.deepEqual(some.resets.map((held) => [held.kind, held.count, held.atLeast, held.expiresAt]), [['', 1, true, null]])
   assert.equal(some.state, buildAccounts([{ ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) }], NOW)[0].state)
+  // The Claude website's list names each kind: it replaces "one or more", even when that record is newer.
+  const [listed] = buildAccounts([
+    { ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) },
+    { ...claude, id: '4'.repeat(32), window: 'resets', count: 1, status: 'some', resetsAt: null, observedAt: iso(0) },
+    { ...claude, id: '5'.repeat(32), window: 'resets', scope: 'Fable', count: 2, resetsAt: iso(96 * 24 * H), observedAt: iso(-H) },
+    { ...claude, id: '6'.repeat(32), window: 'resets', scope: 'Weekly', count: 1, resetsAt: iso(8 * 24 * H), observedAt: iso(-H) },
+  ], NOW)
+  assert.deepEqual(listed.resets.map((held) => [held.kind, held.count, held.atLeast]), [['Weekly', 1, false], ['Fable', 2, false]])
+  // A list read for an account that Claude Code is not signed in to on that machine carries the organisation's hash
+  // but not its kind: it joins the login's line for that organisation, not a line of its own.
+  const seat = { ...claude, acct: 'a_' + '7'.repeat(16), label: 'seat@example.com' }
+  const joined = buildAccounts([
+    { ...seat, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H), org: 'o_personal', orgKind: 'personal', plan: 'Max (20x)' },
+    { ...seat, id: 'b'.repeat(32), window: 'week', usedPercent: 10, resetsAt: iso(3 * 24 * H), org: 'o_team', orgKind: 'team', name: 'Example Org', plan: 'Team' },
+    { ...seat, id: 'c'.repeat(32), window: 'resets', scope: 'Weekly', count: 2, resetsAt: iso(8 * 24 * H), org: 'o_team' },
+  ], NOW)
+  assert.deepEqual(joined.map((a) => [a.orgKind, resetCount(a)]).sort(), [['personal', 0], ['team', 2]])
+  // Who reads an account's resets from claude.ai: one row per machine, the newest of each; a reader row adds no
+  // reset, and a machine that stopped reading ("removed") is left out. Signed out, or quiet for over three hours, it
+  // no longer counts as reading.
+  const reader = { ...claude, window: 'resets', scope: 'reader', count: 0 }
+  const [watched] = buildAccounts([
+    { ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) },
+    { ...reader, id: '7'.repeat(32), detail: 'Studio PC', status: 'ok', observedAt: iso(-4 * H) },
+    { ...reader, id: '8'.repeat(32), detail: 'Studio PC', status: 'ok', observedAt: iso(-H) },
+    { ...reader, id: '9'.repeat(32), detail: 'MacBook', status: 'signed-out', observedAt: iso(-H) },
+    { ...reader, id: 'b'.repeat(32), detail: 'Old PC', status: 'removed', observedAt: iso(-H) },
+    { ...reader, id: 'c'.repeat(32), detail: 'Laptop', status: 'ok', observedAt: iso(-4 * H) },
+    { ...claude, id: '6'.repeat(32), window: 'resets', scope: 'Weekly', count: 1, resetsAt: iso(8 * 24 * H), observedAt: iso(-H) },
+  ], NOW)
+  assert.deepEqual(watched.readers.map((r) => [r.machine, r.state]), [['Studio PC', 'ok'], ['MacBook', 'signed-out'], ['Laptop', 'stale']])
+  assert.deepEqual(watched.resets.map((held) => [held.kind, held.count]), [['Weekly', 1]])
+  // A reader that read the account and found nothing still replaces Claude Code's "one or more".
+  const [none] = buildAccounts([
+    { ...claude, id: '4'.repeat(32), window: 'resets', count: 1, status: 'some', resetsAt: null, observedAt: iso(0) },
+    { ...reader, id: '7'.repeat(32), detail: 'Studio PC', status: 'ok', observedAt: iso(-H) },
+  ], NOW)
+  assert.deepEqual([none.resets.length, none.readers.length], [0, 1])
   const [bare] = buildAccounts([{ ...claude, id: '1'.repeat(32), window: 'credit' }], NOW)
   assert.equal(bare.credit, undefined)
 
   // The sample data has an account with both.
   const sample = buildAccounts(mockLimits(NOW), NOW)
   const owner = sample.find((a) => a.provider === 'anthropic' && a.email === 'owner@example.com')
-  assert.deepEqual([owner && resetCount(owner), owner?.credit?.remaining], [1, 8412])
+  assert.deepEqual([owner && resetCount(owner), owner?.resets.map((held) => held.kind), owner?.credit?.remaining], [3, ['Weekly', 'Fable'], 8412])
   assert.equal(resetCount(sample.find((a) => a.provider === 'openai' && a.email === 'owner@example.com') as (typeof sample)[number]), 2)
 }
 
@@ -534,4 +572,10 @@ console.log('limits.test.ts: ok')
   const red = activityReading(act(5, 140_000, 0), NOW)
   assert.deepEqual([red.level, red.load], ['redline', 5])
   assert.ok(red.tip.endsWith('· redline'))
+}
+
+// The sign-in button's link: the collector's own scheme, with the account's email and hash.
+{
+  assert.equal(signInLink({ email: 'dom+x@example.com', acct: 'a_0123456789abcdef' }), 'tokenmaxr://claude-sign-in?email=dom%2Bx%40example.com&acct=a_0123456789abcdef')
+  assert.equal(signInLink({ email: '', acct: 'a_1' }), 'tokenmaxr://claude-sign-in?acct=a_1')
 }

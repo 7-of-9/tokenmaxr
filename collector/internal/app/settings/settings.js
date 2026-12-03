@@ -72,6 +72,8 @@ function render() {
   $("who").textContent = [s.machine || "This machine", version, s.setUp ? "" : "not set up"].filter(Boolean).join(" · ");
   $("foot").textContent = (s.fleet ? "Fleet " + s.fleet + " · " : "") + version + (s.buildTime ? " · built " + s.buildTime.replace("T", " ").replace(/:\d\dZ$/, " UTC") : "");
 
+  if (s.claude) renderClaude(s.claude);
+
   const g = s.github, l = s.login;
   const signing = !!(l && l.running);
   const connecting = !!(s.connect && s.connect.running);
@@ -221,6 +223,58 @@ for (const id of ["gh-new-label", "gh-label", "gh-every", "gh-country", "gh-shar
   $(id).addEventListener("input", () => dirty.add(id));
   $(id).addEventListener("change", () => dirty.add(id));
 }
+
+// Claude sign-ins: one line each, with its account, how its last reading
+// went, and Sign in again / Read now / Remove.
+function renderClaude(c) {
+  const list = $("cl-list");
+  const key = JSON.stringify(c);
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  list.replaceChildren();
+  const states = {
+    new: "not read yet",
+    "window-open": "sign-in window open: sign in, then close it",
+    ok: "read",
+    "signed-out": "signed out: sign in again",
+    error: "last reading failed",
+  };
+  let bad = 0;
+  for (const p of c.profiles) {
+    const li = document.createElement("li");
+    const who = document.createElement("div");
+    const b = document.createElement("b");
+    b.textContent = "#" + p.slot + " " + (p.email || "not signed in yet");
+    const note = document.createElement("span");
+    note.className = p.state === "signed-out" || p.state === "error" ? "error" : "muted";
+    note.textContent = " " + (p.state === "signed-out" && !p.email ? "sign in, then close the window" : states[p.state]) + (p.state === "ok" ? " " + ago(p.readAt) : "") + (p.error ? ": " + p.error : "");
+    if (p.state === "signed-out" || p.state === "error") bad++;
+    who.append(b, note);
+    if (p.resets) {
+      const r = document.createElement("div");
+      r.className = "hint";
+      r.textContent = p.resets;
+      who.append(r);
+    }
+    const row = document.createElement("div");
+    row.className = "row";
+    for (const [label, action, kind] of [["Sign in again", "login", ""], ["Read now", "read", ""], ["Remove", "remove", "danger"]]) {
+      const btn = document.createElement("button");
+      btn.className = "small " + kind;
+      btn.textContent = label;
+      btn.disabled = p.state === "window-open";
+      btn.addEventListener("click", busy(btn, () => api("claude/" + action, { slot: p.slot })));
+      row.append(btn);
+    }
+    li.append(who, row);
+    list.append(li);
+  }
+  $("cl-badge").textContent = c.profiles.length ? c.profiles.length + " account" + (c.profiles.length === 1 ? "" : "s") + (bad ? " · " + bad + " to sign in" : "") : "off";
+  $("cl-badge").className = "badge" + (bad ? " err" : c.profiles.length ? " on" : "");
+  show("cl-none", !c.browser);
+  $("cl-add").disabled = !c.browser;
+}
+$("cl-add").addEventListener("click", busy($("cl-add"), () => api("claude/add", {})));
 
 // #github opens Advanced at the GitHub sign-in, #advanced at its top (the
 // app's Connect GitHub… and Advanced…).

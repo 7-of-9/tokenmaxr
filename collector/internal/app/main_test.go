@@ -37,7 +37,36 @@ func (f *fakeStartMenu) Remove(path string) error {
 	return os.Remove(path)
 }
 
+// fakeURLScheme is a link registration in memory.
+type fakeURLScheme struct {
+	mu      sync.Mutex
+	command string
+	icon    string
+	writes  int
+}
+
+func (f *fakeURLScheme) Command() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.command, nil
+}
+func (f *fakeURLScheme) Register(command, icon string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.command, f.icon = command, icon
+	f.writes++
+	return nil
+}
+func (f *fakeURLScheme) Unregister() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.command, f.icon = "", ""
+	return nil
+}
+
 func TestMain(m *testing.M) {
+	// Nor the real registry's links.
+	defaultURLScheme = &fakeURLScheme{}
 	// Nor the real Start menu.
 	dir, err := os.MkdirTemp("", "tokenmaxr-startmenu-test")
 	if err != nil {

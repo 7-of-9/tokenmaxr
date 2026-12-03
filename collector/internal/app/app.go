@@ -76,6 +76,9 @@ type App struct {
 	// StartMenu makes the Windows Start-menu entry (tests pass fakes); nil
 	// uses the shell's, for the default home only.
 	StartMenu StartMenu
+	// URLScheme registers the tokenmaxr: link (tests pass fakes); nil is
+	// the system's, on Windows for the default home only.
+	URLScheme URLScheme
 	// ApplicationsDirs is where the macOS Applications entry goes (tests);
 	// nil is /Applications (or ~/Applications), for the default home only.
 	ApplicationsDirs []string
@@ -196,15 +199,18 @@ func (a *App) envFor(k []byte, cfg *store.Config, st *store.State, h homes.Home,
 	key := h.Key()
 	codexQuota := ""
 	accountQuotas := ""
+	claudeSite := ""
 	if h.Kind == homes.KindOS {
 		codexQuota = paths.CodexQuota(a.Home)
 		accountQuotas = filepath.Join(paths.Quota(a.Home), "accounts")
+		claudeSite = paths.ClaudeSite(a.Home)
 	}
 	return &sources.Env{
 		Home:          h.Path,
 		CodexHome:     h.CodexHome(a.CodexHome),
 		CodexQuota:    codexQuota,
 		AccountQuotas: accountQuotas,
+		ClaudeSite:    claudeSite,
 		Machine:       cfg.MachineLabel,
 		Attribute: func(provider string, ts time.Time, sessionID string, hint sources.Hint) (string, string) {
 			return accounts.Resolve(st.Accounts, ix, key, provider, ts, sessionID, hint)

@@ -69,6 +69,19 @@ commands:
                       guides the setup; --label renames this machine there)
   github status | logout
                       show, or stop, publishing to GitHub
+  claude-web add      read the limit resets a Claude account holds: opens a
+                      browser window of the collector's own (one per account)
+                      to sign in to claude.ai once; after that the collector
+                      opens the usage page there about once an hour, out of
+                      sight, and reads the list. It never uses a reset. Any
+                      machine may hold any account's sign-in.
+  claude-web add EMAIL
+                      the same, for that account: the window says which
+                      account to sign in as (what the dashboard's sign-in
+                      button does, through a tokenmaxr: link)
+  claude-web list | login [N] | read [N] | remove N
+                      show the sign-ins here, sign #N in again, read now,
+                      or remove #N and its browser profile
   settings            show the settings: the Settings section of the app's
                       window (Advanced… opens the settings page in the
                       browser); headless, the settings page
@@ -102,7 +115,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	cmd, rest := rest[0], rest[1:]
 	// github takes its subcommand before any flags: github login --label X.
 	sub := ""
-	if cmd == "github" && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+	if (cmd == "github" || cmd == "claude-web") && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 		sub, rest = rest[0], rest[1:]
 	}
 
@@ -127,19 +140,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		purge       = fs.Bool("purge", false, "also delete the state directory")
 	)
 	allowed := map[string][]string{
-		"app":       {"watchdog", "minimized"},
-		"install":   {"join", "endpoint", "label", "yes", "no-fix-config", "no-autostart", "no-prompts", "no-app"},
-		"run":       {},
-		"sync-now":  {"since"},
-		"scan":      {"dry-run", "json", "since", "until"},
-		"status":    {},
-		"doctor":    {},
-		"invite":    {},
-		"github":    {"label"},
-		"label":     {},
-		"settings":  {},
-		"uninstall": {"purge"},
-		"version":   {},
+		"app":        {"watchdog", "minimized"},
+		"install":    {"join", "endpoint", "label", "yes", "no-fix-config", "no-autostart", "no-prompts", "no-app"},
+		"run":        {},
+		"sync-now":   {"since"},
+		"scan":       {"dry-run", "json", "since", "until"},
+		"status":     {},
+		"doctor":     {},
+		"invite":     {},
+		"github":     {"label"},
+		"claude-web": {},
+		"open-link":  {},
+		"label":      {},
+		"settings":   {},
+		"uninstall":  {"purge"},
+		"version":    {},
 	}
 	names, ok := allowed[cmd]
 	if !ok {
@@ -155,13 +170,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case cmd == "github" && sub != "login" && sub != "logout" && sub != "status":
 		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" github login [--label NAME] | status | logout")
 		return 2
+	case cmd == "claude-web" && !slices.Contains([]string{"add", "login", "list", "status", "read", "remove"}, sub):
+		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" claude-web add [EMAIL] | list | login [N] | read [N] | remove N")
+		return 2
+	case cmd == "claude-web" && fs.NArg() > 1:
+		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", cmd, fs.Arg(1))
+		return 2
+	case cmd == "open-link" && fs.NArg() != 1:
+		// What the system runs for a tokenmaxr: link: exactly the link.
+		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" open-link "+app.LinkScheme+"://...")
+		return 2
 	case cmd == "github" && sub != "login" && *label != "":
 		fmt.Fprintln(stderr, "--label only goes with github login")
 		return 2
 	case cmd == "label" && strings.TrimSpace(newLabel) == "":
 		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" label NEW_NAME")
 		return 2
-	case cmd != "label" && fs.NArg() > 0:
+	case cmd != "label" && cmd != "claude-web" && cmd != "open-link" && fs.NArg() > 0:
 		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", cmd, fs.Arg(0))
 		return 2
 	}
@@ -256,6 +281,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 			err = a.GitHubLogoutCLI()
 		case "status":
 			err = a.GitHubStatusCLI()
+		}
+	case "claude-web":
+		err = a.ClaudeWebCLI(ctx, sub, fs.Args())
+	case "open-link":
+		// Run by the system for a dashboard link, with no console on
+		// Windows: a failure is logged and shown in a message box.
+		if err = a.OpenLog(nil); err == nil {
+			if err = a.OpenLink(fs.Arg(0)); err != nil {
+				a.Log.Printf("open-link: %v", err)
+			}
+			a.Log.Close()
+		}
+		if err != nil {
+			showError(err)
 		}
 	case "label":
 		if err = a.OpenLog(nil); err == nil {

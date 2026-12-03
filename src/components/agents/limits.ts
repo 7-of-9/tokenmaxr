@@ -146,6 +146,8 @@ export interface Account {
   extra?: { enabled: boolean; detail: string }
   /** Unused limit resets it holds, soonest expiry first; empty when none (or none reported). */
   resets: HeldResets[]
+  /** The machines that read its resets from the provider's website (Claude), best first; empty when none does. */
+  readers: ResetReader[]
   /** Its plan's API credit, while it has not expired. */
   credit?: ApiCredit
   observedAt: number
@@ -448,11 +450,16 @@ function newestRow(rows: LimitRow[]): LimitRow | undefined {
 /** Windows that are not meters: they never become a gauge or block an account. */
 const SIDE_WINDOWS = new Set(['plan', 'extra', 'resets', 'credit'])
 
-/** The newest reading of each kind of reset, leaving out kinds with none left and ones that have expired. */
+/**
+ * The newest reading of each kind of reset, leaving out kinds with none left and ones that have expired. A reading
+ * that only says "one or more" (Claude Code's own record) gives way to an exact list (the Claude website's, which
+ * names each kind), whichever is newer: the list is what the provider's own page shows.
+ */
 function heldResets(rows: LimitRow[], now: number): HeldResets[] {
   const byKind = new Map<string, LimitRow>()
+  const exact = rows.some((row) => row.window === 'resets' && row.status !== 'some' && row.status !== 'removed' && (row.scope || '').trim() !== '')
   for (const row of rows) {
-    if (row.window !== 'resets') continue
+    if (row.window !== 'resets' || row.scope === READER_SCOPE || (exact && row.status === 'some')) continue
     const kind = (row.scope || '').trim()
     const held = byKind.get(kind)
     if (!held || (time(row.observedAt) ?? 0) > (time(held.observedAt) ?? 0)) byKind.set(kind, row)
@@ -469,6 +476,41 @@ function heldResets(rows: LimitRow[], now: number): HeldResets[] {
     }))
     .filter((held) => held.count > 0 && (held.expiresAt === null || held.expiresAt > now))
     .sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity) || a.kind.localeCompare(b.kind))
+}
+
+/**
+ * A machine that reads an account's limit resets from the Claude website (a collector's own browser profile signed
+ * in to it): its "resets" row with scope "reader", the machine's label in detail, and its last attempt's outcome in
+ * status. ok: read within READER_STALE_MS; signed-out: the profile's sign-in has lapsed; stale: no attempt for longer
+ * (the machine is off, or its collector stopped). A machine that no longer reads it says "removed" and is left out.
+ */
+export interface ResetReader {
+  machine: string
+  state: 'ok' | 'signed-out' | 'stale'
+  at: number
+}
+
+/** A reader reads hourly; three hours without an attempt means it has stopped. */
+export const READER_STALE_MS = 3 * 60 * 60 * 1000
+export const READER_SCOPE = 'reader'
+
+function resetReaders(rows: LimitRow[], now: number): ResetReader[] {
+  const byMachine = new Map<string, LimitRow>()
+  for (const row of rows) {
+    if (row.window !== 'resets' || row.scope !== READER_SCOPE) continue
+    const machine = (row.detail || '').trim()
+    const held = byMachine.get(machine)
+    if (!held || (time(row.observedAt) ?? 0) > (time(held.observedAt) ?? 0)) byMachine.set(machine, row)
+  }
+  const rank = { ok: 0, 'signed-out': 1, stale: 2 }
+  return [...byMachine]
+    .filter(([, row]) => row.status !== 'removed')
+    .map(([machine, row]): ResetReader => {
+      const at = time(row.observedAt) ?? 0
+      const state = now - at > READER_STALE_MS ? 'stale' : row.status === 'signed-out' ? 'signed-out' : 'ok'
+      return { machine: machine || 'a machine', state, at }
+    })
+    .sort((a, b) => rank[a.state] - rank[b.state] || b.at - a.at)
 }
 
 /** The newest API credit reading; none once it has expired (the next grant arrives with the next reading). */
@@ -490,6 +532,18 @@ function apiCredit(rows: LimitRow[], now: number): ApiCredit | undefined {
 /** How many unused resets an account holds, over every kind. */
 export function resetCount(account: Account): number {
   return account.resets.reduce((sum, held) => sum + held.count, 0)
+}
+
+/**
+ * The collector's sign-in link for a Claude account (collector 0.4.35): the system hands it to tokenmaxr on this
+ * computer, which opens a Chrome window of its own that names the account to sign in as. The account hash picks the
+ * collector profile that already reads the account; the email names it on the page.
+ */
+export function signInLink(account: Pick<Account, 'email' | 'acct'>): string {
+  const q = new URLSearchParams()
+  if (account.email) q.set('email', account.email)
+  if (account.acct) q.set('acct', account.acct)
+  return `tokenmaxr://claude-sign-in?${q.toString()}`
 }
 
 /** Minor units as money: 19999 USD is $199.99; whole amounts drop the cents ($200). */
@@ -552,6 +606,7 @@ function toAccount(rows: LimitRow[], now: number): Account {
     scoped,
     extra: extraRow ? { enabled: extraRow.status !== 'disabled', detail: (extraRow.detail || '').trim() } : undefined,
     resets: heldResets(rows, now),
+    readers: resetReaders(rows, now),
     credit: apiCredit(rows, now),
     observedAt: Math.max(...rows.map((r) => time(r.observedAt) ?? 0)),
     state,
@@ -600,6 +655,12 @@ function attachLegacy(row: LimitRow, groups: AwareGroup[]): string | undefined {
   if (!row.acct) return undefined
   const mine = groups.filter((g) => g.rows[0].provider === row.provider && g.accts.has(row.acct))
   if (!mine.length) return undefined
+  // A reading taken outside the login (the Claude website's reset list, for an account Claude Code is not signed in
+  // to on that machine) names the organisation by its hash only: it joins the login's account of that organisation.
+  if (row.window === 'resets' && row.org) {
+    const same = mine.find((g) => g.rows.some((r) => r.org === row.org))
+    if (same) return same.key
+  }
   const plan = planName(row.plan).toLowerCase()
   const name = (row.name || '').trim().toLowerCase()
   if (row.window === 'plan' && !plan && !name) return ''
@@ -779,7 +840,13 @@ export function mockLimits(now: number): LimitRow[] {
     // Used up when read three days ago; its reset passed an hour ago, so it is full again.
     row({ id: 'm18', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000f1', label: 'spare@example.com', plan: 'Max (20x)', usedPercent: 100, status: 'full', resetsAt: at(-1 * H), observedAt: at(-3 * D) }),
     // Held resets and the plan's API credit: not meters, shown as tags beside the plan.
-    row({ id: 'm19', provider: 'anthropic', source: 'claude-code', window: 'resets', label: 'owner@example.com', plan: 'Max (20x)', count: 1, status: 'some' }),
+    row({ id: 'm19', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'Fable', label: 'owner@example.com', plan: 'Max (20x)', count: 2, resetsAt: at(96 * D), status: undefined }),
+    row({ id: 'm23', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'Weekly', label: 'owner@example.com', plan: 'Max (20x)', count: 1, resetsAt: at(8 * D), status: undefined }),
+    row({ id: 'm24', provider: 'anthropic', source: 'claude-code', window: 'resets', acct: 'a_00000000000000f1', label: 'spare@example.com', plan: 'Max (20x)', count: 1, status: 'some' }),
+    // Who reads Claude resets from claude.ai: the owner's account on two machines, the work account's sign-in lapsed.
+    row({ id: 'm25', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'Studio PC', label: 'owner@example.com', plan: 'Max (20x)', count: 0, status: 'ok', observedAt: at(-20 * MIN) }),
+    row({ id: 'm26', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', label: 'owner@example.com', plan: 'Max (20x)', count: 0, status: 'ok', observedAt: at(-50 * MIN) }),
+    row({ id: 'm27', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', label: 'work@example.org', name: 'Example Org', count: 0, status: 'signed-out', observedAt: at(-30 * MIN) }),
     row({ id: 'm20', provider: 'anthropic', source: 'claude-code', window: 'credit', label: 'owner@example.com', plan: 'Max (20x)', remaining: 8412, total: 10000, currency: 'USD', resetsAt: at(21 * D), status: undefined }),
     row({ id: 'm21', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'Weekly', label: 'work@example.org', name: 'Example Org', count: 2, resetsAt: at(20 * H), status: undefined }),
     row({ id: 'm22', provider: 'openai', source: 'codex', window: 'resets', detail: 'Full reset', label: 'owner@example.com', plan: 'Pro', count: 2, resetsAt: at(9 * D + 15 * H), status: undefined }),
