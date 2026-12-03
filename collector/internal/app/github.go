@@ -320,6 +320,7 @@ func (a *App) publishGitHub(ctx context.Context, cfg *store.Config, sec store.Se
 	if !force && !st.GitHub.LastAttempt.IsZero() && now.Sub(st.GitHub.LastAttempt) < cfg.GitHub.PublishEvery() {
 		return
 	}
+	lastAttempt := st.GitHub.LastAttempt
 	st.GitHub.LastAttempt = now
 	if st.GitHub.MachineID == "" {
 		st.GitHub.MachineID = ghpub.NewMachineID()
@@ -376,6 +377,12 @@ func (a *App) publishGitHub(ctx context.Context, cfg *store.Config, sec store.Se
 	}
 	sweep := cfg.GitHub.Repo + "@" + cfg.GitHub.BranchOrDefault()
 	if err != nil {
+		if parent.Err() != nil {
+			// The app is stopping (a restart, Quit) and cut the request
+			// off: that says nothing about GitHub, and it is due again.
+			st.GitHub.LastAttempt = lastAttempt
+			return
+		}
 		st.GitHub.LastError = publishErrorText(cfg, sec, err)
 		a.Log.Printf("github: publish: %s", st.GitHub.LastError)
 		return

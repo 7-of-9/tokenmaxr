@@ -22,11 +22,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
 	"github.com/7-of-9/tokenmaxr/collector/internal/buildinfo"
-	"github.com/7-of-9/tokenmaxr/collector/internal/model"
 	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
-	"github.com/7-of-9/tokenmaxr/collector/internal/store"
 	"github.com/7-of-9/tokenmaxr/collector/internal/tray"
 )
 
@@ -143,18 +140,5 @@ func (a *App) OpenLink(raw string) error {
 	if err != nil {
 		return err
 	}
-	var hashOf func(string) string
-	if sec, err := store.LoadSecrets(a.Home); err == nil {
-		if k := sec.Key(); len(k) > 0 {
-			hashOf = func(uuid string) string { return model.AccountHash(k, model.ProviderAnthropic, uuid) }
-		}
-	}
-	p, err := accountusage.SignInFor(paths.Browser(a.Home), email, acct, hashOf, a.Now())
-	if err != nil {
-		return err
-	}
-	if a.Log != nil {
-		a.Log.Printf("claude-web: sign-in window #%d opened from a dashboard link", p.Slot)
-	}
-	return nil
+	return a.signInClaude(email, acct, "a dashboard link")
 }

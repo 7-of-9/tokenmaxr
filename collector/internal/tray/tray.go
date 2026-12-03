@@ -90,6 +90,8 @@ type Input struct {
 	BuildTime string
 	// Settings is the Settings section's state.
 	Settings SettingsState
+	// Web is the Claude accounts section's state.
+	Web WebSection
 }
 
 // View is what the app shows for an Input.
@@ -127,6 +129,8 @@ type View struct {
 	Publishing bool
 	// Settings is the Settings section (SettingsRows).
 	Settings SettingsState
+	// Web is the Claude accounts section (WebRows).
+	Web WebSection
 }
 
 // recentEvent is how new a provider's latest event must be for its age and
@@ -200,6 +204,7 @@ func Evaluate(in Input) View {
 		Account:    account(in),
 		Publishing: in.GitHub != "",
 		Settings:   in.Settings,
+		Web:        in.Web,
 	}
 	if in.SetUp {
 		v.Fleet = in.Fleet

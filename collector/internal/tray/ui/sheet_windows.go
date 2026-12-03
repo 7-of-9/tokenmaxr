@@ -2,13 +2,9 @@
 
 package ui
 
-// The sheet: the dark pane every Windows window draws, the pinned panel,
-// the click popup and the main window, in pure Go (no cgo) with double-buffered GDI in Consolas
-// so the model's columns line up. One renderer, so the two look the same:
-// the grey-and-green double border, the status line in green or red, the
-// muted lines, the provider rows with their +value in the accent green,
-// the rules, the ×, and (popup only) the action rows with their hover
-// highlight. Row geometry is tray.Metrics, so hit-testing is the model's.
+// The Windows windows' shared plumbing: the system calls, the colours and
+// the window classes of the pinned panel, the click popup and the main
+// window. What they draw is the sheet (sheet_paint_windows.go).
 
 import (
 	"unsafe"
@@ -91,6 +87,10 @@ var (
 	pDeleteDC                     = gdi32.NewProc("DeleteDC")
 	pBitBlt                       = gdi32.NewProc("BitBlt")
 	pGetModuleHandleW             = kernel32.NewProc("GetModuleHandleW")
+	pAddFontMemResourceEx         = gdi32.NewProc("AddFontMemResourceEx")
+	pGetTextMetricsW              = gdi32.NewProc("GetTextMetricsW")
+	pRoundRect                    = gdi32.NewProc("RoundRect")
+	pCreatePen                    = gdi32.NewProc("CreatePen")
 	pDwmSetWindowAttribute        = dwmapi.NewProc("DwmSetWindowAttribute")
 	pShellNotifyIconGetRect       = shell32.NewProc("Shell_NotifyIconGetRect")
 )
@@ -160,26 +160,56 @@ const (
 	tmeLeave        = 0x00000002
 )
 
-// Colours (COLORREF 0x00BBGGRR): the site's GitHub-dark sheet on a
-// near-black green pane, with its green accent. The action rows are a
-// softer ink that brightens to white on a subtle green under the mouse.
+// Colours (COLORREF 0x00BBGGRR): the website's. Its page ground and
+// GitHub-dark ink, the black navigation bar with its green hairline, title
+// and buttons, and the provider hues of its charts.
 func rgb(r, g, b uint8) uintptr { return uintptr(r) | uintptr(g)<<8 | uintptr(b)<<16 }
 
 var (
-	colBg       = rgb(0x0d, 0x14, 0x10)
+	colBg       = rgb(0x08, 0x08, 0x0a)
 	colBorder   = rgb(0x3d, 0x44, 0x4d)
 	colInner    = rgb(0x19, 0x6c, 0x2e)
+	colRule     = rgb(0x21, 0x26, 0x2d)
 	colInk      = rgb(0xf0, 0xf6, 0xfc)
 	colMuted    = rgb(0x91, 0x98, 0xa1)
 	colAccent   = rgb(0x56, 0xd3, 0x64)
 	colError    = rgb(0xf8, 0x51, 0x49)
+	colWarn     = rgb(0xd2, 0x99, 0x22)
+	colWarnHot  = rgb(0xf2, 0xcc, 0x60)
 	colAction   = rgb(0xc9, 0xd1, 0xd9)
 	colOff      = rgb(0x6e, 0x76, 0x81)
-	colHover    = rgb(0x17, 0x33, 0x1f)
+	colHover    = rgb(0x0c, 0x26, 0x14)
 	colHot      = rgb(0xff, 0xff, 0xff)
 	colArmedHot = rgb(0xff, 0x7b, 0x72)
 	colLink     = rgb(0x58, 0xa6, 0xff)
+	// The navigation bar: black, a hairline of the title's green at a fifth
+	// of its strength, and the buttons' border at a third.
+	colBand     = rgb(0x00, 0x00, 0x00)
+	colBandLine = rgb(0x00, 0x33, 0x0d)
+	colTitle    = rgb(0x00, 0xff, 0x41)
+	colCrumb    = rgb(0xff, 0xff, 0xff)
+	colSep      = rgb(0xb3, 0xb3, 0xb3)
+	colPill     = rgb(0xa5, 0xe7, 0xb5)
+	colPillLine = rgb(0x00, 0x59, 0x17)
+	colPillHot  = rgb(0x00, 0x1a, 0x07)
 )
+
+// providerColor is a provider's hue on the website.
+func providerColor(id string) uintptr {
+	switch id {
+	case "anthropic":
+		return rgb(0xc0, 0x70, 0x4f)
+	case "openai":
+		return rgb(0x3a, 0x9e, 0x99)
+	case "xai":
+		return rgb(0x7c, 0x86, 0xc9)
+	case "cursor":
+		return rgb(0x9a, 0x5d, 0x8a)
+	case "google":
+		return rgb(0xc4, 0xa2, 0x4a)
+	}
+	return colMuted
+}
 
 type point struct{ X, Y int32 }
 type rect struct{ Left, Top, Right, Bottom int32 }
@@ -276,82 +306,6 @@ func dpiAwareThread() uintptr {
 	return old
 }
 
-// sheet is one window's drawing state. It belongs to the window's thread.
-// noClose leaves out the × (the main window closes from its title bar).
-type sheet struct {
-	noClose   bool
-	dpi       uint32
-	font      uintptr
-	fontLight uintptr // quieter weight for an event older than an hour
-	fontBold  uintptr // the header's product name
-	// brand are the header icons (tray.BrandIcon), green and red, at
-	// brandSize px.
-	brand     [2]uintptr
-	brandSize int32
-	m         tray.Metrics
-	closeSize int32
-	// firstH is the first row's height (the branded heading is taller than
-	// a line): the × is centred on it.
-	firstH int32
-	width  int32
-	height int32
-}
-
-// scale is v at 96 DPI in the sheet's DPI.
-func (s *sheet) scale(v int32) int32 { return int32(int64(v) * int64(s.dpi) / 96) }
-
-func (s *sheet) closeRect() rect {
-	m := s.scale(6)
-	top := m
-	if s.firstH > 0 {
-		top = int32(s.m.Pad) + (s.firstH-s.closeSize)/2
-	}
-	return rect{s.width - m - s.closeSize, top, s.width - m, top + s.closeSize}
-}
-
-func (s *sheet) inClose(x, y int32) bool {
-	c := s.closeRect()
-	return x >= c.Left && x < c.Right && y >= c.Top && y < c.Bottom
-}
-
-// free releases the font and icons (the window is gone).
-func (s *sheet) free() {
-	for _, f := range []uintptr{s.font, s.fontLight, s.fontBold} {
-		if f != 0 {
-			pDeleteObject.Call(f)
-		}
-	}
-	s.freeBrand()
-	s.font, s.fontLight, s.fontBold, s.dpi, s.width, s.height = 0, 0, 0, 0, 0, 0
-}
-
-func (s *sheet) freeBrand() {
-	for i, h := range s.brand {
-		if h != 0 {
-			pDestroyIcon.Call(h)
-		}
-		s.brand[i] = 0
-	}
-	s.brandSize = 0
-}
-
-// brandIcon is the header icon for the heading's kind at size px.
-func (s *sheet) brandIcon(kind tray.LineKind, size int32) uintptr {
-	if size != s.brandSize {
-		s.freeBrand()
-		for i, c := range []tray.Color{tray.Green, tray.Red} {
-			b := tray.BrandDIB(c, int(size))
-			s.brand[i], _, _ = pCreateIconFromResourceEx.Call(uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 1, 0x00030000,
-				uintptr(size), uintptr(size), 0)
-		}
-		s.brandSize = size
-	}
-	if kind == tray.LineError {
-		return s.brand[1]
-	}
-	return s.brand[0]
-}
-
 func windowDPI(hwnd uintptr) uint32 {
 	if pGetDpiForWindow.Find() == nil {
 		if d, _, _ := pGetDpiForWindow.Call(hwnd); d != 0 {
@@ -391,231 +345,6 @@ func fill(hdc uintptr, r rect, col uintptr) {
 	br, _, _ := pCreateSolidBrush.Call(col)
 	pFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), br)
 	pDeleteObject.Call(br)
-}
-
-// measure sets the font and metrics for the window's DPI and the sheet's
-// size for lines (the × beside the first); wider are more lines that only
-// count for the width (a popup row's longer states, so it never resizes
-// while open). It reports whether the size changed.
-func (s *sheet) measure(hwnd uintptr, lines, wider []tray.PanelLine) bool {
-	if dpi := windowDPI(hwnd); dpi != s.dpi || s.font == 0 {
-		if s.font != 0 {
-			pDeleteObject.Call(s.font)
-		}
-		if s.fontLight != 0 {
-			pDeleteObject.Call(s.fontLight)
-		}
-		if s.fontBold != 0 {
-			pDeleteObject.Call(s.fontBold)
-		}
-		s.dpi = dpi
-		face, _ := windows.UTF16PtrFromString("Consolas")
-		const fwNormal, fwLight, defaultCharset, outTTPrecis, clearType, fixedModern = 400, 300, 1, 4, 5, 0x31
-		s.font, _, _ = pCreateFontW.Call(uintptr(-s.scale(14)), 0, 0, 0, fwNormal, 0, 0, 0,
-			defaultCharset, outTTPrecis, 0, clearType, fixedModern, uintptr(unsafe.Pointer(face)))
-		s.fontLight, _, _ = pCreateFontW.Call(uintptr(-s.scale(14)), 0, 0, 0, fwLight, 0, 0, 0,
-			defaultCharset, outTTPrecis, 0, clearType, fixedModern, uintptr(unsafe.Pointer(face)))
-		const fwBold = 700
-		s.fontBold, _, _ = pCreateFontW.Call(uintptr(-s.scale(14)), 0, 0, 0, fwBold, 0, 0, 0,
-			defaultCharset, outTTPrecis, 0, clearType, fixedModern, uintptr(unsafe.Pointer(face)))
-	}
-	hdc, _, _ := pGetDC.Call(hwnd)
-	old, _, _ := pSelectObject.Call(hdc, s.font)
-	lineH := textExtent(hdc, "M").CY + s.scale(6) // a little air between rows
-	// The monospace advance, for the column under the pointer (links).
-	charW := float64(textExtent(hdc, "0000000000").CX) / 10
-	s.m = tray.Metrics{Pad: int(s.scale(16)), LineH: int(lineH), RuleH: int(s.scale(15)), ActionH: int(lineH + s.scale(8)), CharW: charW}
-	s.closeSize = lineH
-	s.firstH = 0
-	if len(lines) > 0 {
-		s.firstH = int32(s.m.RowH(lines[0]))
-	}
-	var textW int32
-	brLines, brWider := s.m.Brand(lines), s.m.Brand(wider)
-	for i, l := range append(append([]tray.PanelLine(nil), lines...), wider...) {
-		if l.Kind == tray.LineRule {
-			continue
-		}
-		w := textExtent(hdc, l.Text).CX
-		if br, j := brLines, i; i < len(lines) && j < br.Rows || i >= len(lines) && i-len(lines) < brWider.Rows {
-			if i >= len(lines) {
-				br, j = brWider, i-len(lines)
-			}
-			t := l.Text
-			if j == 0 {
-				t, _ = tray.HeadingText(l)
-				pSelectObject.Call(hdc, s.fontBold)
-				w = textExtent(hdc, t).CX
-				pSelectObject.Call(hdc, s.font)
-			} else {
-				w = textExtent(hdc, t).CX
-			}
-			w += int32(br.Indent)
-		}
-		if i == 0 && !s.noClose {
-			w += s.scale(10) + s.closeSize // the × beside the status line
-		}
-		textW = max(textW, w)
-	}
-	pSelectObject.Call(hdc, old)
-	pReleaseDC.Call(hwnd, hdc)
-	w, h := textW+2*int32(s.m.Pad), int32(s.m.Height(lines))
-	resized := w != s.width || h != s.height
-	s.width, s.height = w, h
-	return resized
-}
-
-// lineColors are a row's text and accent colours.
-// hasLinks reports whether a line has a link to draw.
-func hasLinks(l tray.PanelLine) bool {
-	for _, ln := range l.Links {
-		if ln.Action != tray.ActNone {
-			return true
-		}
-	}
-	return false
-}
-
-func lineColors(l tray.PanelLine) (text, accent uintptr) {
-	switch l.Kind {
-	case tray.LineOK:
-		return colInk, colAccent
-	case tray.LineError:
-		return colInk, colError
-	case tray.LineDim:
-		return colMuted, colAccent
-	case tray.LineAction:
-		if l.Selected {
-			return colHot, colAccent
-		}
-		return colAction, colAccent
-	case tray.LineActionOff:
-		return colOff, colOff
-	case tray.LineArmed:
-		if l.Selected {
-			return colArmedHot, colAccent
-		}
-		return colError, colAccent
-	}
-	return colInk, colAccent
-}
-
-// paint draws lines off screen, then copies them in one go (no flicker).
-func (s *sheet) paint(hwnd uintptr, lines []tray.PanelLine) {
-	var ps paintStruct
-	hdc, _, _ := pBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-	defer pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-	var cr rect
-	pGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr)))
-	w, h := cr.Right, cr.Bottom
-	if w <= 0 || h <= 0 {
-		return
-	}
-	mem, _, _ := pCreateCompatibleDC.Call(hdc)
-	bmp, _, _ := pCreateCompatibleBitmap.Call(hdc, uintptr(w), uintptr(h))
-	oldBmp, _, _ := pSelectObject.Call(mem, bmp)
-	oldFont, _, _ := pSelectObject.Call(mem, s.font)
-	pSetBkMode.Call(mem, bkTransparent)
-
-	// The pane with the /projects tiles' grey-and-green double border.
-	one := max(1, s.scale(1))
-	fill(mem, rect{0, 0, w, h}, colBorder)
-	fill(mem, rect{one, one, w - one, h - one}, colInner)
-	fill(mem, rect{2 * one, 2 * one, w - 2*one, h - 2*one}, colBg)
-
-	pad, lineH := int32(s.m.Pad), int32(s.m.LineH)
-	y := pad
-	br := s.m.Brand(lines)
-	var span int32
-	for _, l := range lines[:br.Rows] {
-		span += int32(s.m.RowH(l))
-	}
-	for i, l := range lines {
-		rowH := int32(s.m.RowH(l))
-		x0 := pad // where the row's text starts
-		if i < br.Rows {
-			x0 += int32(br.Indent)
-		}
-		if i == 0 && br.Rows > 0 {
-			// The header icon, centred on the header's rows, and the
-			// heading beside it: the product name strong, then the machine.
-			size := int32(br.Size)
-			const diNormal = 3
-			pDrawIconEx.Call(mem, uintptr(pad), uintptr(y+(span-size)/2), s.brandIcon(l.Kind, size), uintptr(size), uintptr(size), 0, 0, diNormal)
-			text, n := tray.HeadingText(l)
-			r := []rune(text)
-			n = min(n, len(r))
-			ty := y + (rowH-lineH)/2
-			pSelectObject.Call(mem, s.fontBold)
-			x := x0 + textOut(mem, x0, ty, string(r[:n]), colHot)
-			pSelectObject.Call(mem, s.font)
-			textOut(mem, x, ty, string(r[n:]), colInk)
-			y += rowH
-			continue
-		}
-		if l.Kind == tray.LineRule {
-			mid := y + rowH/2
-			fill(mem, rect{pad, mid, w - pad, mid + one}, colBorder)
-			y += rowH
-			continue
-		}
-		if l.Selected {
-			in := s.scale(6)
-			fill(mem, rect{pad - in, y, w - pad + in, y + rowH}, colHover)
-		}
-		ty := y + (rowH-lineH)/2 // action rows centre their line
-		col, accent := lineColors(l)
-		r := []rune(l.Text)
-		if l.Quiet && l.AgeEnd > l.Age && l.HiEnd > l.Hi && l.Age >= 0 && l.HiEnd <= len(r) && l.Hi >= l.AgeEnd {
-			// Age, +latest and rolling totals of older activity: gray, light.
-			light := s.fontLight
-			if light == 0 {
-				light = s.font
-			}
-			x := x0
-			pSelectObject.Call(mem, s.font)
-			x += textOut(mem, x, ty, string(r[:l.Age]), col)
-			pSelectObject.Call(mem, light)
-			x += textOut(mem, x, ty, string(r[l.Age:l.AgeEnd]), colMuted)
-			pSelectObject.Call(mem, s.font)
-			x += textOut(mem, x, ty, string(r[l.AgeEnd:l.Hi]), col)
-			pSelectObject.Call(mem, light)
-			x += textOut(mem, x, ty, string(r[l.Hi:l.HiEnd]), colMuted)
-			textOut(mem, x, ty, string(r[l.HiEnd:]), colMuted)
-			pSelectObject.Call(mem, s.font)
-		} else if l.HiEnd > l.Hi && l.Hi >= 0 && l.HiEnd <= len(r) {
-			x := x0
-			x += textOut(mem, x, ty, string(r[:l.Hi]), col)
-			x += textOut(mem, x, ty, string(r[l.Hi:l.HiEnd]), accent)
-			textOut(mem, x, ty, string(r[l.HiEnd:]), col)
-		} else if l.Kind == tray.LineDim && hasLinks(l) {
-			// The account line's names are links (tray.Link).
-			x, at := x0, 0
-			for _, ln := range l.Links {
-				if ln.Action == tray.ActNone || ln.From < at || ln.To <= ln.From || ln.To > len(r) {
-					continue
-				}
-				x += textOut(mem, x, ty, string(r[at:ln.From]), col)
-				x += textOut(mem, x, ty, string(r[ln.From:ln.To]), colLink)
-				at = ln.To
-			}
-			textOut(mem, x, ty, string(r[at:]), col)
-		} else {
-			textOut(mem, x0, ty, l.Text, col)
-		}
-		y += rowH
-	}
-	if !s.noClose {
-		c := s.closeRect()
-		xs := textExtent(mem, "×")
-		textOut(mem, c.Left+(c.Right-c.Left-xs.CX)/2, c.Top+(c.Bottom-c.Top-xs.CY)/2, "×", colMuted)
-	}
-
-	pBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), mem, 0, 0, srcCopy)
-	pSelectObject.Call(mem, oldFont)
-	pSelectObject.Call(mem, oldBmp)
-	pDeleteObject.Call(bmp)
-	pDeleteDC.Call(mem)
 }
 
 // monitorAt is the monitor and work area nearest r.

@@ -134,6 +134,14 @@ type Desktop struct {
 	settings     *Settings
 	settingsOpen bool
 	settingsErr  string
+	// web are the fleet's Claude accounts as last listed (load), in the
+	// order of their rows; webClosed: their section is closed (it starts
+	// open); webErr is the last sign-in window that did not open.
+	web       []webAccount
+	webClosed bool
+	webErr    string
+	// fleet are the fleet's owner files, read after a tick when due.
+	fleet fleetOwners
 	// uploadPeak is the largest queue since it was last empty (the size of
 	// the upload in progress).
 	uploadPeak int
@@ -321,7 +329,7 @@ func (d *Desktop) Retry() {
 
 // Click runs a menu action (ui.Handler.Click).
 func (d *Desktop) Click(act tray.Action) {
-	if d.settingsAct(act) {
+	if d.settingsAct(act) || d.webAct(act) {
 		return
 	}
 	d.mu.Lock()
@@ -583,6 +591,11 @@ func (d *Desktop) collect() {
 	kind := tickPlain
 	for {
 		d.tick(kind)
+		// The fleet's Claude accounts, outside the tick's lock: only the
+		// app shows them.
+		if d.fleet.read(d.ctx, d.a) {
+			d.load(nil)
+		}
 		d.mu.Lock()
 		wait := d.every(d.panel.Pinned)
 		d.next = d.a.Now().Add(wait)
@@ -700,12 +713,16 @@ func (d *Desktop) load(st *store.State) {
 		_, in.Outbox = ob.Count()
 	}
 	win := st.RecentWindow().Clone()
+	web := d.a.claudeWebAccounts(&cfg, sec, d.fleet.all())
+	for _, w := range web {
+		in.Web.Accounts = append(in.Web.Accounts, w.WebAccount)
+	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	in.Ticking, in.TickStarted, in.TickErr = d.in.Ticking, d.in.TickStarted, d.in.TickErr
 	in.Phase, in.Uploading = d.in.Phase, d.in.Uploading
-	d.in, d.win, d.loaded = in, win, true
+	d.in, d.win, d.web, d.loaded = in, win, web, true
 }
 
 // watch redraws every 10 s (every second while the panel is pinned or the
@@ -810,6 +827,7 @@ func (d *Desktop) draw() {
 	in.Pinned = d.panel.Pinned
 	in.TickEvery, in.NextTick = d.every(in.Pinned), d.next
 	in.Settings.Open, in.Settings.Error = d.settingsOpen, d.settingsErr
+	in.Web.Open, in.Web.Error = !d.webClosed, d.webErr
 	panel := d.panel
 	u := d.ui
 	d.mu.Unlock()

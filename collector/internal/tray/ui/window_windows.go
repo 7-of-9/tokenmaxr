@@ -226,14 +226,14 @@ func (w *mainWindow) create() bool {
 		return false
 	}
 	if pDwmSetWindowAttribute.Find() == nil {
-		// A dark title bar in the sheet's colours (each is ignored where
-		// Windows does not have it).
+		// A dark title bar in the navigation bar's black, so the two read
+		// as one header (each is ignored where Windows does not have it).
 		on := int32(1)
 		pDwmSetWindowAttribute.Call(hwnd, dwmDarkMode, uintptr(unsafe.Pointer(&on)), 4)
 		for _, a := range []struct {
 			attr uintptr
 			col  uintptr
-		}{{dwmCaptionColor, colBg}, {dwmTextColor, colInk}, {dwmBorderColor, colBorder}} {
+		}{{dwmCaptionColor, colBand}, {dwmTextColor, colInk}, {dwmBorderColor, colBorder}} {
 			v := uint32(a.col)
 			pDwmSetWindowAttribute.Call(hwnd, a.attr, uintptr(unsafe.Pointer(&v)), 4)
 		}
@@ -316,7 +316,7 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 			pTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			w.tracking = true
 		}
-		w.select_(hwnd, w.m.HoverAt(w.drawn, int(int16(lp>>16))))
+		w.select_(hwnd, w.hoverAt(w.drawn, int32(int16(lp)), int32(int16(lp>>16))))
 		return 0
 	case wmMouseLeave:
 		w.tracking = false
@@ -328,7 +328,7 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 			pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 			pScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
 			cur := uintptr(idcArrow)
-			if w.m.ClickAt(w.drawn, int(pt.X), int(pt.Y)) != tray.ActNone {
+			if w.clickAt(w.drawn, pt.X, pt.Y) != tray.ActNone {
 				cur = idcHand
 			}
 			c, _, _ := pLoadCursorW.Call(0, cur)
@@ -336,7 +336,7 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 			return 1
 		}
 	case wmLButtonUp, wmRButtonUp:
-		w.do(hwnd, w.m.ClickAt(w.drawn, int(int16(lp)), int(int16(lp>>16))))
+		w.do(hwnd, w.clickAt(w.drawn, int32(int16(lp)), int32(int16(lp>>16))))
 		return 0
 	case wmKeyDown:
 		w.mu.Lock()
@@ -344,9 +344,9 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 		w.mu.Unlock()
 		switch wp {
 		case vkUp:
-			w.select_(hwnd, tray.PopupNav(w.drawn, sel, -1))
+			w.select_(hwnd, w.nav(w.drawn, sel, -1))
 		case vkDown, vkTab:
-			w.select_(hwnd, tray.PopupNav(w.drawn, sel, 1))
+			w.select_(hwnd, w.nav(w.drawn, sel, 1))
 		case vkReturn, vkSpace:
 			w.do(hwnd, sel)
 		case vkEscape:
@@ -453,9 +453,8 @@ func (w *mainWindow) layout(hwnd uintptr, place bool) {
 	w.mu.Lock()
 	base, st := w.base, w.st
 	w.mu.Unlock()
-	w.drawn = tray.PopupView(base, st)
-	wider := tray.PopupView(base, tray.PopupState{Copied: true, QuitArmed: true, StopArmed: true})
-	if !w.measure(hwnd, w.drawn, wider) && !place {
+	w.drawn = w.style(tray.PopupView(base, st), st.Sel)
+	if !w.measure(hwnd, w.drawn) && !place {
 		return
 	}
 	ow, oh := w.outerSize()

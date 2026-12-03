@@ -1,0 +1,375 @@
+package app
+
+// The fleet's Claude accounts in the app (owner direction 2026-12-04: "all
+// Claude accounts in the fleet, and their respective web-signin-status,
+// across the entire fleet"): under the Claude row, the app's window lists
+// every Claude account any machine of the fleet reports and where its
+// sign-in to the Claude website stands (tray.WebRows): signed in on this
+// machine or on others, signed out, or read nowhere, and then its row opens
+// the sign-in window here.
+//
+// What the other machines say comes from the usage repository: each
+// machine publishes its plan meters there encrypted for the owner
+// (owner.json, ghpub), among them one "reader" row per account it reads
+// from the website, and every machine of the fleet holds the key that
+// opens them. The desktop app reads those files every ten minutes, only
+// the ones that changed, and keeps them in memory; nothing of them is
+// written to disk. A machine that does not publish to GitHub lists only
+// the accounts signed in here. This machine's own sign-ins are read from
+// its browser profiles, so a sign-in shows here at once.
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
+	"github.com/7-of-9/tokenmaxr/collector/internal/ghpub"
+	"github.com/7-of-9/tokenmaxr/collector/internal/limits"
+	"github.com/7-of-9/tokenmaxr/collector/internal/model"
+	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
+	"github.com/7-of-9/tokenmaxr/collector/internal/store"
+	"github.com/7-of-9/tokenmaxr/collector/internal/tray"
+)
+
+const (
+	// fleetOwnersEvery is how often the app lists the repository's owner
+	// files again.
+	fleetOwnersEvery = 10 * time.Minute
+	// fleetOwnersTimeout bounds one reading.
+	fleetOwnersTimeout = 30 * time.Second
+	// fleetReaderStale is how old another machine's reader row may be: a
+	// machine commits its owner.json when what it says changed and at least
+	// daily, so its rows are up to a day old while it runs.
+	fleetReaderStale = 36 * time.Hour
+	// webOpeningGrace is how long a sign-in window just asked for counts as
+	// open before the browser is seen holding its profile.
+	webOpeningGrace = 20 * time.Second
+)
+
+// fleetOwner is one machine's owner.json, opened.
+type fleetOwner struct {
+	// Label is the machine's name ("" before collector 0.4.31).
+	Label string
+	Rows  []ghpub.OwnerRow
+}
+
+// fleetOwners are the fleet's owner files as last read (memory only).
+type fleetOwners struct {
+	mu sync.Mutex
+	// repo is the repository and branch they were read from, at when it
+	// was last listed.
+	repo string
+	at   time.Time
+	// shas are the files' blob ids as read (a file is read again when its
+	// id changes); owners the files, by path.
+	shas   map[string]string
+	owners map[string]fleetOwner
+}
+
+// ownerMachine is the machine id of an owner.json path ("" for any other).
+func ownerMachine(path string) string {
+	id, ok := strings.CutPrefix(path, "data/machines/")
+	if !ok {
+		return ""
+	}
+	id, ok = strings.CutSuffix(id, "/owner.json")
+	if !ok || id == "" || strings.Contains(id, "/") {
+		return ""
+	}
+	return id
+}
+
+// read reads the fleet's owner files from the usage repository when due
+// (the desktop app does, after a tick: it is what shows them). It reports
+// whether it read any. A failure is logged and tried again when next due.
+func (f *fleetOwners) read(ctx context.Context, a *App) bool {
+	cfg, err := store.LoadConfig(a.Home)
+	if err != nil {
+		return false
+	}
+	sec, err := store.LoadSecrets(a.Home)
+	k := sec.Key()
+	if err != nil || k == nil || !githubEnabled(&cfg, sec) {
+		return false
+	}
+	now := a.Now()
+	repo, branch := cfg.GitHub.Repo, cfg.GitHub.BranchOrDefault()
+	f.mu.Lock()
+	if f.repo != repo+"@"+branch {
+		f.repo, f.at, f.shas, f.owners = repo+"@"+branch, time.Time{}, nil, nil
+	}
+	due := f.at.IsZero() || now.Sub(f.at) >= fleetOwnersEvery
+	if due {
+		f.at = now
+	}
+	shas, owners := f.shas, f.owners
+	f.mu.Unlock()
+	if !due {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, fleetOwnersTimeout)
+	defer cancel()
+	c := newGitHubClient(sec.GitHub.Token, a.Version)
+	tree, err := c.Tree(ctx, repo, branch)
+	if err != nil {
+		a.Log.Printf("github: the fleet's accounts: %v", err)
+		return false
+	}
+	nextShas, nextOwners := map[string]string{}, map[string]fleetOwner{}
+	read := 0
+	for _, e := range tree {
+		id := ownerMachine(e.Path)
+		if id == "" {
+			continue
+		}
+		if o, ok := owners[e.Path]; ok && shas[e.Path] == e.SHA {
+			nextShas[e.Path], nextOwners[e.Path] = e.SHA, o
+			continue
+		}
+		b, err := c.GetFileAt(ctx, repo, e.Path, branch)
+		if err != nil || b == nil {
+			if err != nil {
+				a.Log.Printf("github: the fleet's accounts: machine %s: %v", id, err)
+			}
+			continue
+		}
+		pt, err := ghpub.OpenOwner(k, id, b)
+		if err != nil {
+			// Another fleet's machine in the same repository, or an older
+			// key: not this fleet's to read.
+			nextShas[e.Path], nextOwners[e.Path] = e.SHA, fleetOwner{}
+			continue
+		}
+		var doc struct {
+			Items   []ghpub.OwnerRow   `json:"items"`
+			Machine ghpub.OwnerMachine `json:"machine"`
+		}
+		if json.Unmarshal(pt, &doc) != nil {
+			continue
+		}
+		nextShas[e.Path], nextOwners[e.Path] = e.SHA, fleetOwner{Label: doc.Machine.Label, Rows: doc.Items}
+		read++
+	}
+	f.mu.Lock()
+	if f.repo == repo+"@"+branch {
+		f.shas, f.owners = nextShas, nextOwners
+	}
+	f.mu.Unlock()
+	if read > 0 {
+		a.Log.Printf("github: read %d machine(s)' account rows for the Claude accounts list", read)
+	}
+	return read > 0
+}
+
+// all are the owner files read.
+func (f *fleetOwners) all() []fleetOwner {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]fleetOwner, 0, len(f.owners))
+	for _, p := range slices.Sorted(maps.Keys(f.owners)) {
+		out = append(out, f.owners[p])
+	}
+	return out
+}
+
+// webAccount is one Claude account of the fleet as the app lists it: what
+// its row shows, and the account its sign-in window is opened for.
+type webAccount struct {
+	tray.WebAccount
+	// Acct is the fleet's hash of the account, Email its address ("" when
+	// no machine knows it).
+	Acct, Email string
+}
+
+// webProfile is one of this machine's Claude browser profiles, for the
+// list.
+type webProfile struct {
+	// Acct is the fleet's hash of the account it is signed in to ("" when
+	// it never was), Email that account's, Wanted the one a sign-in window
+	// was opened for.
+	Acct, Email, Wanted string
+	// State is the last attempt's outcome (accountusage.ReaderOK, ...).
+	State string
+	// Read: it has read the account's page at least once. Opening: its
+	// sign-in window is open.
+	Read, Opening bool
+}
+
+// webAccounts lists the fleet's Claude accounts: owners are the fleet's
+// owner files, profiles this machine's own sign-ins (which say what "here"
+// is, whatever this machine last published), labels its account labels
+// (an email for an account no row names) and here its name in the rows.
+func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]string, here string, now time.Time) []webAccount {
+	type reader struct {
+		state string
+		at    time.Time
+	}
+	type account struct {
+		email   string
+		readers map[string]reader
+	}
+	accts := map[string]*account{}
+	get := func(acct string) *account {
+		a := accts[acct]
+		if a == nil {
+			a = &account{readers: map[string]reader{}}
+			accts[acct] = a
+		}
+		return a
+	}
+	here = strings.TrimSpace(here)
+	for _, o := range owners {
+		for _, r := range o.Rows {
+			if r.Provider != model.ProviderAnthropic || r.Source != model.SourceClaudeCode || r.Acct == "" {
+				continue
+			}
+			a := get(r.Acct)
+			if e := limits.EmailOf(r.Label); e != "" && a.email == "" {
+				a.email = e
+			}
+			if r.Window != "resets" || r.Scope != limits.ReaderScope {
+				continue
+			}
+			machine := strings.TrimSpace(r.Detail)
+			if machine == "" {
+				machine = strings.TrimSpace(o.Label)
+			}
+			if machine == "" || machine == here {
+				continue // this machine's own are its profiles
+			}
+			at, _ := time.Parse(time.RFC3339, r.ObservedAt)
+			if held, ok := a.readers[machine]; !ok || at.After(held.at) {
+				a.readers[machine] = reader{state: r.Status, at: at}
+			}
+		}
+	}
+	opening := map[string]bool{} // by lower-case email
+	for _, p := range profiles {
+		if p.Opening {
+			for _, e := range []string{p.Wanted, p.Email} {
+				if e != "" {
+					opening[strings.ToLower(e)] = true
+				}
+			}
+		}
+		if p.Acct == "" {
+			continue
+		}
+		a := get(p.Acct)
+		if e := limits.EmailOf(p.Email); e != "" {
+			a.email = e // what the website itself says
+		}
+		state := p.State
+		if state != accountusage.ReaderOK && state != accountusage.ReaderSignedOut {
+			// An attempt that failed for another reason (no browser, a
+			// timeout) says nothing about the sign-in.
+			state = accountusage.ReaderSignedOut
+			if p.Read {
+				state = accountusage.ReaderOK
+			}
+		}
+		a.readers[tray.WebHere] = reader{state: state, at: now}
+	}
+	out := make([]webAccount, 0, len(accts))
+	for acct, a := range accts {
+		if a.email == "" {
+			a.email = limits.EmailOf(labels[acct])
+		}
+		w := webAccount{Acct: acct, Email: a.email}
+		w.Name = a.email
+		if w.Name == "" {
+			w.Name = "account " + strings.TrimPrefix(acct, "a_")[:min(8, len(strings.TrimPrefix(acct, "a_")))]
+		}
+		var in, lapsed []string
+		for _, m := range slices.Sorted(maps.Keys(a.readers)) {
+			r := a.readers[m]
+			switch {
+			case r.state == accountusage.ReaderRemoved, now.Sub(r.at) > fleetReaderStale:
+			case r.state == accountusage.ReaderSignedOut:
+				lapsed = append(lapsed, m)
+			default:
+				in = append(in, m)
+			}
+		}
+		hereFirst := func(ms []string) []string {
+			if i := slices.Index(ms, tray.WebHere); i > 0 {
+				ms = slices.Insert(slices.Delete(ms, i, i+1), 0, tray.WebHere)
+			}
+			return ms
+		}
+		switch {
+		case len(in) > 0:
+			w.State, w.Where = tray.WebSignedIn, hereFirst(in)
+		case a.email != "" && opening[strings.ToLower(a.email)]:
+			w.State = tray.WebOpening
+		case len(lapsed) > 0:
+			w.State, w.Where = tray.WebSignedOut, hereFirst(lapsed)
+		default:
+			w.State = tray.WebNeeded
+		}
+		out = append(out, w)
+	}
+	// By email, the accounts no machine can name last: a stable order, so a
+	// row stays where it is from one redraw to the next.
+	slices.SortFunc(out, func(x, y webAccount) int {
+		if (x.Email == "") != (y.Email == "") {
+			if x.Email == "" {
+				return 1
+			}
+			return -1
+		}
+		if c := strings.Compare(strings.ToLower(x.Name), strings.ToLower(y.Name)); c != 0 {
+			return c
+		}
+		return strings.Compare(x.Acct, y.Acct)
+	})
+	return out
+}
+
+// claudeWebAccounts is the fleet's Claude accounts as the app lists them
+// now, from the owner files read (owners) and this machine's profiles.
+func (a *App) claudeWebAccounts(cfg *store.Config, sec store.Secrets, owners []fleetOwner) []webAccount {
+	k := sec.Key()
+	if k == nil {
+		return nil
+	}
+	now := a.Now()
+	var profiles []webProfile
+	for _, p := range accountusage.ClaudeProfiles(paths.Browser(a.Home)) {
+		wp := webProfile{Email: p.Email, Wanted: p.Wanted, State: p.State, Read: !p.ReadAt.IsZero(),
+			// A window opened since the last attempt (the hidden reading
+			// holds the profile too, briefly). The browser takes a moment
+			// to take the profile, so a window just opened counts.
+			Opening: p.SignInAt.After(p.AttemptAt) && (p.InUse || now.Sub(p.SignInAt) < webOpeningGrace)}
+		if p.AccountUUID != "" {
+			wp.Acct = model.AccountHash(k, model.ProviderAnthropic, p.AccountUUID)
+		}
+		profiles = append(profiles, wp)
+	}
+	return webAccounts(owners, profiles, cfg.AccountLabels, cfg.MachineLabel, now)
+}
+
+// signInClaude opens the sign-in window for a Claude account here: the
+// profile that reads it already, else one never signed in, else a new one
+// (accountusage.SignInFor). The log never holds the email.
+func (a *App) signInClaude(email, acct, from string) error {
+	var hashOf func(string) string
+	if sec, err := store.LoadSecrets(a.Home); err == nil {
+		if k := sec.Key(); len(k) > 0 {
+			hashOf = func(uuid string) string { return model.AccountHash(k, model.ProviderAnthropic, uuid) }
+		}
+	}
+	p, err := accountusage.SignInFor(paths.Browser(a.Home), email, acct, hashOf, a.Now())
+	if err != nil {
+		return err
+	}
+	if a.Log != nil {
+		a.Log.Printf("claude-web: sign-in window #%d opened from %s", p.Slot, from)
+	}
+	return nil
+}

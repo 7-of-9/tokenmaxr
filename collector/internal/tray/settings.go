@@ -61,11 +61,11 @@ const (
 // SettingsRows are the section: its heading row and, open, its rows.
 func SettingsRows(v View) []PanelLine {
 	s := v.Settings
-	head := PanelLine{Text: SettingsText + " " + settingsClosed, Kind: LineAction, Action: ActSettingsToggle}
+	head := PanelLine{Text: SettingsText + " " + settingsClosed, Kind: LineAction, Action: ActSettingsToggle, Fold: FoldClosed}
 	if !s.Open {
 		return []PanelLine{head}
 	}
-	head.Text = SettingsText + " " + settingsOpen
+	head.Text, head.Fold = SettingsText+" "+settingsOpen, FoldOpen
 	tray := s.Tray
 	if tray == "" {
 		tray = "menu bar"
@@ -107,7 +107,7 @@ func SettingsRows(v View) []PanelLine {
 // Rows that open something else (the browser, the log) close it.
 func (a Action) Stays() bool {
 	switch a {
-	case ActSettings, ActSettingsToggle, ActTrayOnly, ActStopPublishing, ActStopPublishingNow:
+	case ActSettings, ActSettingsToggle, ActTrayOnly, ActStopPublishing, ActStopPublishingNow, ActWebToggle:
 		return true
 	}
 	return false

@@ -134,6 +134,7 @@ func (p *panel) create() bool {
 	if hwnd == 0 {
 		return false
 	}
+	p.framed = true
 	p.mu.Lock()
 	p.hwnd = hwnd
 	p.mu.Unlock()
@@ -162,7 +163,7 @@ func panelProc(hwnd, m, wp, lp uintptr) uintptr {
 		p.mu.Lock()
 		lines := p.lines
 		p.mu.Unlock()
-		p.paint(hwnd, lines)
+		p.paint(hwnd, p.style(lines, tray.ActNone))
 		return 0
 	case wmEraseBkgnd:
 		return 1
@@ -238,7 +239,7 @@ func (p *panel) layout(hwnd uintptr, place bool) {
 	lines := p.lines
 	x, y, placed := int32(p.x), int32(p.y), p.placed
 	p.mu.Unlock()
-	resized := p.measure(hwnd, lines, nil)
+	resized := p.measure(hwnd, p.style(lines, tray.ActNone))
 	w, h := p.width, p.height
 	if !place {
 		if resized {

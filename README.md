@@ -217,3 +217,5 @@ themselves on their next update (state, enrolment and history included).
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The desktop app bundles two fonts, Space Mono and Courier Prime, under the SIL Open Font License 1.1; each licence is beside its font in [collector/internal/tray/ui/fonts](collector/internal/tray/ui/fonts).

@@ -1,0 +1,212 @@
+package tray
+
+import (
+	"strings"
+)
+
+// The Claude accounts section (owner direction 2026-12-04: "an expansion
+// under Claude line to show me all Claude accounts in the fleet, and their
+// respective web-signin-status, across the entire fleet"): under the Claude
+// provider row, one row per Claude account of the fleet saying where its
+// sign-in to the Claude website stands, which is what reads its unused
+// limit resets: signed in on this machine or another, or not read by any,
+// and then the row opens the sign-in window here. The Claude row opens and
+// closes the section.
+
+// WebState is where an account's website sign-in stands.
+type WebState int
+
+const (
+	// WebNeeded: no machine of the fleet reads the account.
+	WebNeeded WebState = iota
+	// WebSignedIn: the machines in Where read it.
+	WebSignedIn
+	// WebSignedOut: it was read on the machines in Where and their sign-in
+	// has lapsed.
+	WebSignedOut
+	// WebOpening: a sign-in window for it is open on this machine.
+	WebOpening
+)
+
+// WebHere names this machine among the machines of an account's Where.
+const WebHere = "here"
+
+// WebAccount is one Claude account of the fleet.
+type WebAccount struct {
+	// Name is the account's email, or a short id when no machine knows it.
+	Name  string
+	State WebState
+	// Where are the machines State is about, this one as WebHere and first.
+	Where []string
+}
+
+// WebSection is the section as the app knows it.
+type WebSection struct {
+	// Open: the rows show (the app's state; open until closed).
+	Open     bool
+	Accounts []WebAccount
+	// Error is the last sign-in window that did not open ("" when none).
+	Error string
+}
+
+// The section's texts.
+const (
+	WebHeading    = "Claude accounts"
+	webSignInHere = "sign in here"
+	webNameMax    = 30
+	webWhereMax   = 26
+	// webCellMax is a name as a cell: a renderer that lays cells out cuts it
+	// to the room there is.
+	webCellMax = 64
+)
+
+// CanSignIn reports whether the account's row opens the sign-in window
+// here: every state but read somewhere already.
+func (a WebAccount) CanSignIn() bool { return a.State != WebSignedIn }
+
+// Says is the account's state in a few words: "signed in here",
+// "signed in on MINI", "signed in here and on MINI", "sign in here",
+// "signed out on MINI · sign in here", "sign-in window open".
+func (a WebAccount) Says() string {
+	here, others := false, []string(nil)
+	for _, w := range a.Where {
+		if w == WebHere {
+			here = true
+		} else if w = strings.TrimSpace(w); w != "" {
+			others = append(others, w)
+		}
+	}
+	on := clip(strings.Join(others, ", "), webWhereMax)
+	where := func(verb string) string {
+		switch {
+		case here && on != "":
+			return verb + " here and on " + on
+		case on != "":
+			return verb + " on " + on
+		}
+		return verb + " here"
+	}
+	switch a.State {
+	case WebSignedIn:
+		return where("signed in")
+	case WebSignedOut:
+		if here && on == "" {
+			return "signed out here · sign in again"
+		}
+		return where("signed out") + " · " + webSignInHere
+	case WebOpening:
+		return "sign-in window open"
+	}
+	return webSignInHere
+}
+
+// Tone is how a renderer colours a row's state.
+type Tone int
+
+const (
+	ToneNone Tone = iota
+	// ToneOK: nothing to do (read somewhere), with a green dot.
+	ToneOK
+	// ToneWarn: the row asks for something (a sign-in).
+	ToneWarn
+	// ToneBusy: something is in progress (a sign-in window is open).
+	ToneBusy
+)
+
+func (a WebAccount) tone() Tone {
+	switch a.State {
+	case WebSignedIn:
+		return ToneOK
+	case WebOpening:
+		return ToneBusy
+	}
+	return ToneWarn
+}
+
+// ActWebSignIn is the first account row's action; row i runs ActWebSignIn+i
+// (WebSignInAction).
+const (
+	ActWebSignIn    Action = 1000
+	webSignInActMax        = 500
+)
+
+// WebSignInAction is the action of account row i.
+func WebSignInAction(i int) Action {
+	if i < 0 || i >= webSignInActMax {
+		return ActNone
+	}
+	return ActWebSignIn + Action(i)
+}
+
+// WebSignIn is the account row an action belongs to.
+func (a Action) WebSignIn() (i int, ok bool) {
+	if a >= ActWebSignIn && a < ActWebSignIn+webSignInActMax {
+		return int(a - ActWebSignIn), true
+	}
+	return 0, false
+}
+
+// webFold is the section's disclosure state for its heading row.
+func webFold(w WebSection) Fold {
+	switch {
+	case len(w.Accounts) == 0:
+		return FoldNone
+	case w.Open:
+		return FoldOpen
+	}
+	return FoldClosed
+}
+
+// WebRows are the section's rows under its heading (the Claude provider
+// row): one per account, its name and state in two columns; none while the
+// section is closed. A row that opens the sign-in window is an action row.
+func WebRows(w WebSection) []PanelLine {
+	if !w.Open || len(w.Accounts) == 0 {
+		return nil
+	}
+	cells := make([][]string, len(w.Accounts))
+	for i, a := range w.Accounts {
+		cells[i] = []string{clip(strings.TrimSpace(a.Name), webNameMax), a.Says()}
+	}
+	text := Align(cells, []Col{{}, {Gap: "   "}})
+	out := make([]PanelLine, 0, len(w.Accounts)+1)
+	for i, a := range w.Accounts {
+		l := PanelLine{Text: settingsIndent + text[i], Kind: LineAction, Row: RowAccount, Tone: a.tone()}
+		l.Cells[0], l.Cells[1] = clip(strings.TrimSpace(a.Name), webCellMax), cells[i][1]
+		if a.CanSignIn() {
+			l.Action = WebSignInAction(i)
+		}
+		out = append(out, l)
+	}
+	if w.Error != "" {
+		out = append(out, PanelLine{Text: settingsIndent + clip(strings.Join(strings.Fields(w.Error), " "), settingsErrMax), Kind: LineArmed})
+	}
+	return out
+}
+
+// webMark is the disclosure mark a monospace renderer shows after the
+// Claude row's name.
+func webMark(f Fold) string {
+	switch f {
+	case FoldOpen:
+		return " " + settingsOpen
+	case FoldClosed:
+		return " " + settingsClosed
+	}
+	return ""
+}
+
+// FoldLabel is a folding row's text without its disclosure mark, for a
+// renderer that draws the mark itself.
+func FoldLabel(l PanelLine) string {
+	if l.Fold == FoldNone {
+		return l.Text
+	}
+	t := strings.TrimRight(l.Text, " ")
+	for _, m := range []string{settingsOpen, settingsClosed} {
+		if strings.HasSuffix(t, m) {
+			return strings.TrimRight(t[:len(t)-len(m)], " ")
+		}
+	}
+	return l.Text
+}

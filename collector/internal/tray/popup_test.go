@@ -22,16 +22,17 @@ func TestPopupRows(t *testing.T) {
 	got := Popup(v)
 	want := []PanelLine{
 		{Text: "● tokenmaxr · STUDIO", Kind: LineOK, HiEnd: 1, Header: true},
-		{Text: "Up to date", Kind: LineDim, Header: true},
+		{Text: "Up to date", Kind: LineDim, Header: true, Row: RowStatus},
 		{Text: "GitHub 7-of-9 → tokenmaxr-usage · API d0m1.com: sent 12s ago", Kind: LineDim, Links: [2]Link{{From: 16, To: 31, Action: ActDashboard}}, Header: true},
 		{Kind: LineRule},
-		{Text: "Claude   8 h ago   +787K  │   24h 194M   30d 13.5B", Kind: LineText, Hi: 19, HiEnd: 24, Quiet: true, Age: 9, AgeEnd: 16},
+		{Text: "Claude   8 h ago   +787K  │   24h 194M   30d 13.5B", Kind: LineText, Hi: 19, HiEnd: 24, Quiet: true, Age: 9, AgeEnd: 16,
+			Row: RowProvider, Key: "anthropic", Cells: [5]string{"Claude", "8 h ago", "+787K", "194M", "13.5B"}},
 		{Kind: LineRule},
 		{Text: "Open GitHub dashboard", Kind: LineAction, Action: ActDashboard},
-		{Text: "Settings ►", Kind: LineAction, Action: ActSettingsToggle},
+		{Text: "Settings ►", Kind: LineAction, Action: ActSettingsToggle, Fold: FoldClosed},
 		{Text: "Open log", Kind: LineAction, Action: ActOpenLog},
 		{Text: "Quit", Kind: LineAction, Action: ActQuit},
-		{Text: "dev build", Kind: LineDim},
+		{Text: "dev build", Kind: LineDim, Row: RowFoot},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("%d rows, want %d:\n%s", len(got), len(want), SheetText(got, ""))

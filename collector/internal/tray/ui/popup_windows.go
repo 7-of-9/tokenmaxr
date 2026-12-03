@@ -190,6 +190,7 @@ func (p *popup) create() bool {
 	if hwnd == 0 {
 		return false
 	}
+	p.framed = true
 	p.mu.Lock()
 	p.hwnd = hwnd
 	p.mu.Unlock()
@@ -241,7 +242,7 @@ func popupProc(hwnd, m, wp, lp uintptr) uintptr {
 			pTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			p.tracking = true
 		}
-		sel := p.m.HoverAt(p.drawn, int(int16(lp>>16)))
+		sel := p.hoverAt(p.drawn, int32(int16(lp)), int32(int16(lp>>16)))
 		if p.inClose(int32(int16(lp)), int32(int16(lp>>16))) {
 			sel = tray.ActNone
 		}
@@ -257,7 +258,7 @@ func popupProc(hwnd, m, wp, lp uintptr) uintptr {
 			pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 			pScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
 			cur := uintptr(idcArrow)
-			if p.inClose(pt.X, pt.Y) || p.m.ClickAt(p.drawn, int(pt.X), int(pt.Y)) != tray.ActNone {
+			if p.inClose(pt.X, pt.Y) || p.clickAt(p.drawn, pt.X, pt.Y) != tray.ActNone {
 				cur = idcHand
 			}
 			c, _, _ := pLoadCursorW.Call(0, cur)
@@ -270,7 +271,7 @@ func popupProc(hwnd, m, wp, lp uintptr) uintptr {
 			p.close(hwnd, "the ×")
 			return 0
 		}
-		p.do(hwnd, p.m.ClickAt(p.drawn, int(x), int(y)))
+		p.do(hwnd, p.clickAt(p.drawn, x, y))
 		return 0
 	case wmKeyDown:
 		p.mu.Lock()
@@ -278,9 +279,9 @@ func popupProc(hwnd, m, wp, lp uintptr) uintptr {
 		p.mu.Unlock()
 		switch wp {
 		case vkUp:
-			p.select_(hwnd, tray.PopupNav(p.drawn, sel, -1))
+			p.select_(hwnd, p.nav(p.drawn, sel, -1))
 		case vkDown, vkTab:
-			p.select_(hwnd, tray.PopupNav(p.drawn, sel, 1))
+			p.select_(hwnd, p.nav(p.drawn, sel, 1))
 		case vkReturn, vkSpace:
 			p.do(hwnd, sel)
 		case vkEscape:
@@ -431,9 +432,8 @@ func (p *popup) layout(hwnd uintptr) {
 	p.mu.Lock()
 	base, st, a := p.base, p.st, p.anchor
 	p.mu.Unlock()
-	p.drawn = tray.PopupView(base, st)
-	wider := tray.PopupView(base, tray.PopupState{Copied: true, QuitArmed: true, StopArmed: true})
-	if !p.measure(hwnd, p.drawn, wider) {
+	p.drawn = p.style(tray.PopupView(base, st), st.Sel)
+	if !p.measure(hwnd, p.drawn) {
 		return
 	}
 	ar := rect{int32(a.Left), int32(a.Top), int32(a.Right) + 1, int32(a.Bottom) + 1}

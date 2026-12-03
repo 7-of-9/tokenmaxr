@@ -174,16 +174,19 @@ func TestPanel(t *testing.T) {
 	}{
 		{"ok with providers", func(*Input) {}, []PanelLine{
 			{Text: "● tokenmaxr · STUDIO", Kind: LineOK, HiEnd: 1, Header: true},
-			{Text: "Up to date", Kind: LineDim, Header: true},
+			{Text: "Up to date", Kind: LineDim, Header: true, Row: RowStatus},
 			{Text: "GitHub: not signed in · Settings… · API d0m1.com: sent 12s ago", Kind: LineDim, Links: [2]Link{{From: 24, To: 33, Action: ActSettings}}, Header: true},
 			{Kind: LineRule},
-			{Text: "Grok     30s ago        +10  │   24h   900   30d   900", Kind: LineText, Hi: 24, HiEnd: 27, Age: 9, AgeEnd: 16},
-			{Text: "Claude   2 min ago   +67.5K  │   24h 20.1B   30d 13.4B", Kind: LineText, Hi: 21, HiEnd: 27, Age: 9, AgeEnd: 18},
-			{Text: "OpenAI   3 h ago      +135K  │   24h  4.2M   30d  611M", Kind: LineText, Hi: 22, HiEnd: 27, Quiet: true, Age: 9, AgeEnd: 16},
+			{Text: "Grok     30s ago        +10  │   24h   900   30d   900", Kind: LineText, Hi: 24, HiEnd: 27, Age: 9, AgeEnd: 16,
+				Row: RowProvider, Key: "xai", Cells: [5]string{"Grok", "30s ago", "+10", "900", "900"}},
+			{Text: "Claude   2 min ago   +67.5K  │   24h 20.1B   30d 13.4B", Kind: LineText, Hi: 21, HiEnd: 27, Age: 9, AgeEnd: 18,
+				Row: RowProvider, Key: "anthropic", Cells: [5]string{"Claude", "2 min ago", "+67.5K", "20.1B", "13.4B"}},
+			{Text: "OpenAI   3 h ago      +135K  │   24h  4.2M   30d  611M", Kind: LineText, Hi: 22, HiEnd: 27, Quiet: true, Age: 9, AgeEnd: 16,
+				Row: RowProvider, Key: "openai", Cells: [5]string{"OpenAI", "3 h ago", "+135K", "4.2M", "611M"}},
 		}},
 		{"error, nothing seen", func(in *Input) { in.Providers, in.Enrolled = nil, false }, []PanelLine{
 			{Text: "● tokenmaxr · STUDIO", Kind: LineError, HiEnd: 1, Header: true},
-			{Text: "Error: not set up", Kind: LineDim, Header: true},
+			{Text: "Error: not set up", Kind: LineDim, Header: true, Row: RowStatus},
 			{Text: "GitHub: not signed in · Settings…", Kind: LineDim, Links: [2]Link{{From: 24, To: 33, Action: ActSettings}}, Header: true},
 		}},
 	}

@@ -32,6 +32,9 @@ const (
 	// ActAdvanced at Advanced (the browser).
 	ActConnectGitHub
 	ActAdvanced
+	// ActWebToggle opens or closes the Claude accounts section (its heading:
+	// the Claude row). An account's row runs WebSignInAction.
+	ActWebToggle
 )
 
 // Item is one menu entry. Stable keys identify providers as recency changes their order.

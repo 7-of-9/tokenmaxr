@@ -32,7 +32,7 @@ const DashboardText = "Open GitHub dashboard"
 // window replaced the pinned panel; owner direction 2026-10-05: "remove the
 // "sync now" from ui menu - not needed; remove pin to screen").
 func Popup(v View) []PanelLine {
-	out := Panel(v)
+	out := panel(v, v.Web)
 	out = append(out, PanelLine{Kind: LineRule})
 	if v.Dashboard != "" {
 		out = append(out, PanelLine{Text: DashboardText, Kind: LineAction, Action: ActDashboard})
@@ -44,7 +44,7 @@ func Popup(v View) []PanelLine {
 	)
 	// Recessive and inert (not hoverable or clickable): the running build.
 	if v.Build != "" {
-		out = append(out, PanelLine{Text: v.Build, Kind: LineDim})
+		out = append(out, PanelLine{Text: v.Build, Kind: LineDim, Row: RowFoot})
 	}
 	return out
 }
@@ -160,6 +160,10 @@ type Metrics struct {
 	// CharW is the monospace font's advance, for the column under x
 	// (LinkAt); 0 means links are not clickable.
 	CharW float64
+	// Nav is the heading's height when it is a navigation bar across the
+	// sheet (Styled): the header's other lines are then ordinary lines, with
+	// no icon beside them. 0: the branded header (Brand).
+	Nav int
 }
 
 // Brand is the sheet's header (owner direction 2026-10-05: "BRAND the
@@ -177,6 +181,9 @@ type Brand struct {
 
 // Brand is the header of lines: its leading Header lines.
 func (m Metrics) Brand(lines []PanelLine) Brand {
+	if m.Nav > 0 {
+		return Brand{}
+	}
 	rows, h := 0, 0
 	for rows < len(lines) && lines[rows].Header {
 		h += m.RowH(lines[rows])
@@ -206,7 +213,21 @@ func HeadingText(l PanelLine) (text string, name int) {
 // RowH is the height of a row.
 func (m Metrics) RowH(l PanelLine) int {
 	if l.Header && l.Kind != LineRule {
-		return m.LineH + m.HeaderH()
+		switch {
+		case m.Nav == 0:
+			return m.LineH + m.HeaderH()
+		case l.Kind == LineOK || l.Kind == LineError:
+			return m.Nav
+		}
+		return m.LineH
+	}
+	switch l.Row {
+	case RowHead:
+		// Its labels sit at the bottom, clear of the lines above.
+		return m.LineH + m.Pad/2
+	case RowAccount:
+		// A list under its provider's row: closer set than the action rows.
+		return m.LineH + (m.ActionH-m.LineH)/2
 	}
 	switch l.Kind {
 	case LineRule:
@@ -482,10 +503,13 @@ func (a Action) String() string {
 		ActOpenLog: "log", ActQuit: "quit", ActPin: "pin", ActUnpin: "unpin", ActQuitNow: "quit-now",
 		ActSettings: "settings", ActSettingsToggle: "settings-toggle", ActTrayOnly: "tray-only",
 		ActStopPublishing: "stop-publishing", ActStopPublishingNow: "stop-publishing-now",
-		ActConnectGitHub: "connect-github", ActAdvanced: "advanced",
+		ActConnectGitHub: "connect-github", ActAdvanced: "advanced", ActWebToggle: "claude-accounts",
 	}
 	if n, ok := names[a]; ok {
 		return n
+	}
+	if i, ok := a.WebSignIn(); ok {
+		return "claude-sign-in-" + strconv.Itoa(i)
 	}
 	return "action-" + strconv.Itoa(int(a))
 }

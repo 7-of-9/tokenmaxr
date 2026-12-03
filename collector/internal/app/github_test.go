@@ -253,6 +253,33 @@ func TestGitHubPublishFailureIsRecordedNotFatal(t *testing.T) {
 	}
 }
 
+// The app stopping (a restart, Quit) cuts a publish off: that is not GitHub
+// failing, so no error shows afterwards and the publish is due again.
+func TestGitHubPublishCutOffByAStopIsNotAnError(t *testing.T) {
+	f, _ := useFakeGitHub(t)
+	a, _, _ := newTestApp(t)
+	githubOnly(t, a, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.Interleave = func(map[string]string) {
+		cancel()
+		time.Sleep(100 * time.Millisecond) // the client sees the stop before the answer
+	}
+	a.Tick(ctx, TickOptions{})
+	st, _ := store.LoadState(a.Home)
+	if st.GitHub.LastError != "" || !st.GitHub.LastAttempt.IsZero() {
+		t.Fatalf("a publish cut off by a stop: error %q, attempt %v", st.GitHub.LastError, st.GitHub.LastAttempt)
+	}
+	// The next start publishes.
+	if _, err := a.Tick(context.Background(), TickOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = store.LoadState(a.Home)
+	if st.GitHub.LastError != "" || st.GitHub.LastPublish.IsZero() {
+		t.Fatalf("after the restart: error %q, published %v", st.GitHub.LastError, st.GitHub.LastPublish)
+	}
+}
+
 func TestServerAndGitHubTogether(t *testing.T) {
 	f, _ := useFakeGitHub(t)
 	api, srv := newFakeAPI(t)

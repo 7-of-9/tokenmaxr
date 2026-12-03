@@ -98,3 +98,48 @@ func (d *Desktop) settingsState(cfg *store.Config, sec store.Secrets) tray.Setti
 	}
 	return s
 }
+
+// webAct runs a row of the Claude accounts section (Desktop.Click): its
+// heading opens and closes it, an account's row opens the sign-in window
+// for that account here. It reports whether act was one.
+func (d *Desktop) webAct(act tray.Action) bool {
+	if act == tray.ActWebToggle {
+		d.mu.Lock()
+		d.webClosed, d.webErr = !d.webClosed, ""
+		d.mu.Unlock()
+		d.Refresh()
+		return true
+	}
+	i, ok := act.WebSignIn()
+	if !ok {
+		return false
+	}
+	// The row is found by what it showed when it was clicked: the list may
+	// have been read again since.
+	d.mu.Lock()
+	var acc webAccount
+	found := false
+	if rows := d.view.Web.Accounts; i < len(rows) {
+		for _, w := range d.web {
+			if w.Name == rows[i].Name {
+				acc, found = w, true
+				break
+			}
+		}
+	}
+	d.mu.Unlock()
+	if !found {
+		return true
+	}
+	msg := ""
+	if err := d.a.signInClaude(acc.Email, acc.Acct, "the app's window"); err != nil {
+		msg = "The sign-in window did not open: " + err.Error()
+		d.a.Log.Printf("app: claude sign-in: %v", err)
+	}
+	d.mu.Lock()
+	d.webErr = msg
+	d.mu.Unlock()
+	d.load(nil)
+	d.Refresh()
+	return true
+}

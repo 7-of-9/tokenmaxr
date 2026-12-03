@@ -53,7 +53,45 @@ type PanelLine struct {
 	// Armed is the text of a row that confirms on a second click, while it
 	// waits for it (Stop publishing: what stopping does to the fleet).
 	Armed string
+	// Row says what the line is, for a renderer that lays a row's cells out
+	// itself at fixed positions (Windows, Styled); Text is always the whole
+	// line for a monospace one. Cells are the row's cells (RowProvider: name,
+	// age, +latest, 24 h, 30 d; RowAccount: account, state; RowHead: the
+	// same columns' labels) and Key the provider's id (its colour).
+	Row   RowKind
+	Cells [5]string
+	Key   string
+	// Fold: the row opens and closes a section (its Text may end in the
+	// mark; FoldLabel is the text without it). Tone colours a row's state.
+	Fold Fold
+	Tone Tone
 }
+
+// RowKind is what a line is (PanelLine.Row).
+type RowKind int
+
+const (
+	RowText RowKind = iota
+	// RowStatus is the status line under the heading ("Up to date").
+	RowStatus
+	// RowProvider is a provider row, RowAccount a Claude account's row
+	// under it (WebRows).
+	RowProvider
+	RowAccount
+	// RowHead labels the provider columns (Styled adds it).
+	RowHead
+	// RowFoot is the build line at the bottom.
+	RowFoot
+)
+
+// Fold is a section heading's disclosure state.
+type Fold int
+
+const (
+	FoldNone Fold = iota
+	FoldClosed
+	FoldOpen
+)
 
 // Link is a clickable span of a line: runes From..To run Action.
 type Link struct {
@@ -95,25 +133,47 @@ func ProviderRows(lines []ProviderLine) []string {
 }
 
 // Panel shows the machine, current work and local provider totals.
-func Panel(v View) []PanelLine {
+func Panel(v View) []PanelLine { return panel(v, WebSection{}) }
+
+// panel is Panel with the Claude accounts section (the popup and the main
+// window; the pinned panel has none): the Claude row is its heading, and
+// its rows follow it. With no Claude row, the section has a heading of its
+// own after the providers.
+func panel(v View, web WebSection) []PanelLine {
+	fold := webFold(web)
+	provs := v.Providers
+	if fold != FoldNone {
+		provs = make([]ProviderLine, len(v.Providers))
+		copy(provs, v.Providers)
+		for i := range provs {
+			if provs[i].Provider == webProvider {
+				provs[i].Name += webMark(fold)
+			}
+		}
+	}
 	heading := PanelLine{Text: "● " + buildinfo.Product + " · " + v.Machine, Kind: LineOK, HiEnd: 1, Header: true}
 	if v.Color != Green {
 		heading.Kind = LineError
 	}
 	out := []PanelLine{heading}
 	if status := strings.TrimPrefix(v.Status, "● "); status != "" {
-		out = append(out, PanelLine{Text: status, Kind: LineDim, Header: true})
+		out = append(out, PanelLine{Text: status, Kind: LineDim, Header: true, Row: RowStatus})
 	}
 	if v.Account != "" {
 		out = append(out, PanelLine{Text: v.Account, Kind: LineDim, Links: accountLinks(v), Header: true})
 	}
+	placed := fold == FoldNone
 	if len(v.Providers) > 0 {
 		out = append(out, PanelLine{Kind: LineRule})
-		for i, row := range ProviderRows(v.Providers) {
+		for i, row := range ProviderRows(provs) {
 			p := v.Providers[i]
-			l := PanelLine{Text: row, Quiet: !p.Fresh}
-			if start := runeIndex(row, p.Ago); start >= 0 {
-				l.Age, l.AgeEnd = start, start+utf8.RuneCountInString(p.Ago)
+			l := PanelLine{Text: row, Quiet: !p.Fresh, Row: RowProvider, Key: p.Provider,
+				Cells: [5]string{p.Name, p.Ago, p.Last, p.Day, p.Month}}
+			// The age follows the name column (a name may hold the age's
+			// digits, so the search starts after it).
+			skip := utf8.RuneCountInString(provs[i].Name)
+			if start := runeIndex(string([]rune(row)[skip:]), p.Ago); start >= 0 {
+				l.Age, l.AgeEnd = skip+start, skip+start+utf8.RuneCountInString(p.Ago)
 			}
 			// The +value is the third column: after the name and age
 			// columns, right aligned, so it ends where the "│" gap starts.
@@ -121,11 +181,25 @@ func Panel(v View) []PanelLine {
 				n := utf8.RuneCountInString(p.Last)
 				l.Hi, l.HiEnd = end-n, end
 			}
+			if !placed && p.Provider == webProvider {
+				l.Action, l.Fold, placed = ActWebToggle, fold, true
+				out = append(out, l)
+				out = append(out, WebRows(web)...)
+				continue
+			}
 			out = append(out, l)
 		}
 	}
+	if !placed {
+		out = append(out, PanelLine{Kind: LineRule},
+			PanelLine{Text: WebHeading + webMark(fold), Kind: LineAction, Action: ActWebToggle, Fold: fold})
+		out = append(out, WebRows(web)...)
+	}
 	return out
 }
+
+// webProvider is the provider whose row heads the accounts section.
+const webProvider = "anthropic"
 
 // accountLinks make the account line's names open what they name, one click
 // from the UI (owner direction 2026-10-05): the repository after "→ " the
