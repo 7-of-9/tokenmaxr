@@ -15,7 +15,7 @@ const signInPageFile = "tokenmaxr-sign-in.html"
 
 // signInPage is the page for sign-in number slot, for the account email
 // ("" when the owner has not said which).
-func signInPage(email string, slot int) string {
+func signInPage(email string, slot int, passkeys passkeyNote) string {
 	e := html.EscapeString(email)
 	who, title := `the Claude account this collector should watch`, "Sign in to Claude"
 	if email != "" {
@@ -28,6 +28,7 @@ func signInPage(email string, slot int) string {
 	}
 	r := strings.NewReplacer(
 		"{{TITLE}}", title,
+		"{{PASSKEYS}}", passkeyHTML(passkeys, strconv.Itoa(slot)),
 		"{{SLOT}}", strconv.Itoa(slot),
 		"{{WHO}}", who,
 		"{{CODE_TO}}", codeTo,
@@ -58,6 +59,8 @@ const signInHTML = `<!DOCTYPE html>
   li { margin: 0 0 12px; }
   strong { color: #fff; }
   .note { color: #a5aab3; font-size: 15px; border-top: 1px solid #2a2e35; margin-top: 30px; padding-top: 18px; }
+  .small { color: #a5aab3; font-size: 15px; }
+  code { font: 14px ui-monospace, Consolas, monospace; background: #1f232a; border: 1px solid #2a2e35; border-radius: 5px; padding: 2px 6px; user-select: all; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -70,7 +73,7 @@ const signInHTML = `<!DOCTYPE html>
   <ol>
     <li><strong>Continue with email.</strong> Claude sends a sign-in code to {{CODE_TO}}: type the code here. If the email has only a link, copy the link and paste it into this window's address bar: opened in your everyday browser, it would sign that browser in instead.</li>
     <li><strong>Continue with Google.</strong> If Chrome offers no saved password, first sign in to Chrome with the round profile button at the top right of this window: your saved passwords come with it.</li>
-  </ol>
+  </ol>{{PASSKEYS}}
   <h2>Then close this window</h2>
   <p>The collector reads this account's limit resets within a minute, then about once an hour, with no window. It clicks nothing and never uses a reset.</p>
   <p class="note">You sign in once. If Claude signs this window out, the dashboard shows "sign in again" on the account, and its button opens this page again.</p>

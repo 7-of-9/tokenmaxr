@@ -236,7 +236,7 @@ func (s *Settings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if in.Email = strings.TrimSpace(in.Email); in.Email != "" && !linkEmail.MatchString(in.Email) {
 				err = errors.New("that is not an email address")
 			} else {
-				_, err = accountusage.AddClaudeProfile(paths.Browser(s.a.Home), in.Email)
+				_, err = accountusage.AddClaudeProfile(paths.Browser(s.a.Home), in.Email, false)
 			}
 			s.reply(w, nil, err)
 		}

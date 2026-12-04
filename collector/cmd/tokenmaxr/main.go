@@ -82,6 +82,12 @@ commands:
   claude-web list | login [N] | read [N] | remove N
                       show the sign-ins here, sign #N in again, read now,
                       or remove #N and its browser profile
+  claude-web add --passkeys [EMAIL] | login --passkeys [N]
+                      the same window, offering passkeys. On a Windows
+                      machine with no working Bluetooth the window leaves
+                      them out (a phone's passkey cannot reach it, and
+                      Windows would ask for a USB security key): this is
+                      for signing in with a security key or Windows Hello
   settings            show the settings: the Settings section of the app's
                       window (Advanced… opens the settings page in the
                       browser); headless, the settings page
@@ -138,6 +144,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		dryRun      = fs.Bool("dry-run", false, "required for scan")
 		asJSON      = fs.Bool("json", false, "JSON output")
 		purge       = fs.Bool("purge", false, "also delete the state directory")
+		passkeys    = fs.Bool("passkeys", false, "claude-web add/login: a sign-in window that offers passkeys whatever the machine")
 	)
 	allowed := map[string][]string{
 		"app":        {"watchdog", "minimized"},
@@ -149,7 +156,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"doctor":     {},
 		"invite":     {},
 		"github":     {"label"},
-		"claude-web": {},
+		"claude-web": {"passkeys"},
 		"open-link":  {},
 		"label":      {},
 		"settings":   {},
@@ -171,7 +178,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" github login [--label NAME] | status | logout")
 		return 2
 	case cmd == "claude-web" && !slices.Contains([]string{"add", "login", "list", "status", "read", "remove"}, sub):
-		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" claude-web add [EMAIL] | list | login [N] | read [N] | remove N")
+		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" claude-web add [--passkeys] [EMAIL] | list | login [--passkeys] [N] | read [N] | remove N")
+		return 2
+	case cmd == "claude-web" && *passkeys && sub != "add" && sub != "login":
+		fmt.Fprintln(stderr, "--passkeys only goes with claude-web add and claude-web login")
 		return 2
 	case cmd == "claude-web" && fs.NArg() > 1:
 		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", cmd, fs.Arg(1))
@@ -283,7 +293,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			err = a.GitHubStatusCLI()
 		}
 	case "claude-web":
-		err = a.ClaudeWebCLI(ctx, sub, fs.Args())
+		err = a.ClaudeWebCLI(ctx, sub, fs.Args(), *passkeys)
 	case "open-link":
 		// Run by the system for a dashboard link, with no console on
 		// Windows: a failure is logged and shown in a message box.

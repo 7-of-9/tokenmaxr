@@ -19,7 +19,7 @@ import (
 // browser window, and the collector never sees what is typed there.
 
 // ClaudeWebCLI runs `claude-web <sub> [N]`.
-func (a *App) ClaudeWebCLI(ctx context.Context, sub string, args []string) error {
+func (a *App) ClaudeWebCLI(ctx context.Context, sub string, args []string, passkeys bool) error {
 	slot, email := 0, ""
 	if len(args) > 0 && sub == "add" {
 		email = strings.TrimSpace(args[0])
@@ -36,7 +36,7 @@ func (a *App) ClaudeWebCLI(ctx context.Context, sub string, args []string) error
 	browser, site := paths.Browser(a.Home), paths.ClaudeSite(a.Home)
 	switch sub {
 	case "add":
-		p, err := accountusage.AddClaudeProfile(browser, email)
+		p, err := accountusage.AddClaudeProfile(browser, email, passkeys)
 		if err != nil {
 			return err
 		}
@@ -51,7 +51,7 @@ func (a *App) ClaudeWebCLI(ctx context.Context, sub string, args []string) error
 		if slot == 0 {
 			slot = 1
 		}
-		if err := accountusage.SignInClaudeProfile(browser, slot); err != nil {
+		if err := accountusage.SignInClaudeProfile(browser, slot, passkeys); err != nil {
 			return err
 		}
 		fmt.Fprintf(a.Out, "Claude sign-in #%d: the window is open. Sign in, then close it.\n", slot)
@@ -202,7 +202,7 @@ func (a *App) claudeSignInAction(ctx context.Context, action string, slot int) e
 	browser := paths.Browser(a.Home)
 	switch action {
 	case "login":
-		return accountusage.SignInClaudeProfile(browser, slot)
+		return accountusage.SignInClaudeProfile(browser, slot, false)
 	case "remove":
 		return accountusage.RemoveClaudeProfile(browser, paths.ClaudeSite(a.Home), slot, a.Now())
 	}

@@ -118,8 +118,10 @@ func ClaudeProfileFor(browserDir string, slot int) (ClaudeProfile, error) {
 // any): in the profile that reads it already, else in one that was never
 // signed in (so a window closed unused leaves no trail of empty profiles),
 // else in a new one, numbered with the lowest free number.
-func AddClaudeProfile(browserDir, email string) (ClaudeProfile, error) {
-	return SignInFor(browserDir, email, "", nil, time.Now())
+// passkeys asks for a window that offers passkeys whatever the machine
+// (ClaudeWebLogin).
+func AddClaudeProfile(browserDir, email string, passkeys bool) (ClaudeProfile, error) {
+	return signInFor(browserDir, email, "", nil, time.Now(), passkeys)
 }
 
 // SignInFor opens a sign-in window for the Claude account the dashboard's
@@ -129,6 +131,10 @@ func AddClaudeProfile(browserDir, email string) (ClaudeProfile, error) {
 // one opened for it before and not signed in yet, else one never signed in
 // whose window is closed, else a new one.
 func SignInFor(browserDir, email, acct string, hashOf func(accountUUID string) string, now time.Time) (ClaudeProfile, error) {
+	return signInFor(browserDir, email, acct, hashOf, now, false)
+}
+
+func signInFor(browserDir, email, acct string, hashOf func(accountUUID string) string, now time.Time, passkeys bool) (ClaudeProfile, error) {
 	profiles := ClaudeProfiles(browserDir)
 	pick := -1
 	match := func(ok func(p ClaudeProfile) bool) {
@@ -168,7 +174,7 @@ func SignInFor(browserDir, email, acct string, hashOf func(accountUUID string) s
 	if email == "" {
 		email = p.Email
 	}
-	if err := openSignIn(p, email, now); err != nil {
+	if err := openSignIn(p, email, now, passkeys); err != nil {
 		return ClaudeProfile{}, err
 	}
 	p.InUse = true
@@ -177,8 +183,8 @@ func SignInFor(browserDir, email, acct string, hashOf func(accountUUID string) s
 
 // openSignIn opens profile p's sign-in window for email, noting it so that
 // the profile is read as soon as the window is closed.
-func openSignIn(p ClaudeProfile, email string, now time.Time) error {
-	if err := ClaudeWebLogin(p.Dir, email, p.Slot); err != nil {
+func openSignIn(p ClaudeProfile, email string, now time.Time, passkeys bool) error {
+	if err := ClaudeWebLogin(p.Dir, email, p.Slot, passkeys); err != nil {
 		return err
 	}
 	r := readReader(p.Dir)
@@ -192,7 +198,8 @@ func openSignIn(p ClaudeProfile, email string, now time.Time) error {
 
 // SignInClaudeProfile opens profile number slot's sign-in window again (a
 // window already open gets the page as a new tab, and comes to the front).
-func SignInClaudeProfile(browserDir string, slot int) error {
+// passkeys asks for a window that offers passkeys whatever the machine.
+func SignInClaudeProfile(browserDir string, slot int, passkeys bool) error {
 	p, err := ClaudeProfileFor(browserDir, slot)
 	if err != nil {
 		return err
@@ -201,7 +208,7 @@ func SignInClaudeProfile(browserDir string, slot int) error {
 	if email == "" {
 		email = p.Wanted
 	}
-	return openSignIn(p, email, time.Now())
+	return openSignIn(p, email, time.Now(), passkeys)
 }
 
 // RemoveClaudeProfile deletes profile number slot, and with it the sign-in,

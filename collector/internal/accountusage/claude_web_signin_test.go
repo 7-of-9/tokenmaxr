@@ -3,6 +3,7 @@ package accountusage
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,14 +81,128 @@ func TestSignInForChoosesTheProfile(t *testing.T) {
 }
 
 func TestSignInPageEscapes(t *testing.T) {
-	page := signInPage(`x"><script>alert(1)</script>@example.com`, 3)
+	page := signInPage(`x"><script>alert(1)</script>@example.com`, 3, passkeysOffered)
 	if strings.Contains(page, "<script>alert") || strings.Contains(page, `x">`) {
 		t.Fatal("the email reached the page unescaped")
 	}
 	if !strings.Contains(page, "sign-in #3") || !strings.Contains(page, claudeWebBase+"/login") {
 		t.Fatal("the page lacks its number or the sign-in address")
 	}
-	if any := signInPage("", 1); !strings.Contains(any, "the Claude account this collector should watch") {
+	if any := signInPage("", 1, passkeysOffered); !strings.Contains(any, "the Claude account this collector should watch") {
 		t.Fatal("no account: the page should say any account")
+	}
+	if strings.Contains(page, "passkey") || strings.Contains(page, "{{") {
+		t.Fatal("an ordinary window's page says nothing about passkeys")
+	}
+}
+
+// On a machine that cannot use a phone's passkey the sign-in window is
+// started without the browser's passkey interface, and its page says so;
+// a window already open keeps the way it was started, so its page asks for
+// it to be closed and opened again.
+func TestSignInWindowPasskeys(t *testing.T) {
+	cases := []struct {
+		name                      string
+		keep, phone, open, hidden bool
+		hide                      bool
+		note                      passkeyNote
+	}{
+		{"a phone's passkey works here", false, true, false, false, false, passkeysOffered},
+		{"no Bluetooth", false, false, false, false, true, passkeysHidden},
+		{"no Bluetooth, passkeys asked for", true, false, false, false, false, passkeysOffered},
+		{"no Bluetooth, an old window open", false, false, true, false, true, passkeysReopen},
+		{"no Bluetooth, its own window open", false, false, true, true, true, passkeysHidden},
+		{"passkeys asked for, a window without them open", true, false, true, true, false, passkeysReopen},
+		{"Bluetooth back, a window without them open", false, true, true, true, false, passkeysReopen},
+		{"a phone's passkey works, a window open", false, true, true, false, false, passkeysOffered},
+	}
+	for _, c := range cases {
+		if hide, note := passkeyPlan(c.keep, c.phone, c.open, c.hidden); hide != c.hide || note != c.note {
+			t.Errorf("%s: hide %v, note %v; want %v, %v", c.name, hide, note, c.hide, c.note)
+		}
+	}
+
+	with, without := signInArgs("P", "file:///page", true), signInArgs("P", "file:///page", false)
+	if !slices.Contains(with, hidePasskeysArg) || slices.Contains(without, hidePasskeysArg) {
+		t.Fatalf("switch: %v / %v", with, without)
+	}
+	for _, args := range [][]string{with, without} {
+		if args[0] != "--user-data-dir=P" || args[len(args)-1] != "file:///page" || !slices.Contains(args, "--new-window") {
+			t.Fatalf("the window's command line: %v", args)
+		}
+		// Nothing is connected to the window.
+		for _, a := range args {
+			if strings.Contains(a, "remote-debugging") || strings.Contains(a, "load-extension") || strings.Contains(a, "headless") {
+				t.Fatalf("the sign-in window must be an ordinary one: %v", args)
+			}
+		}
+	}
+
+	hidden := signInPage("a@example.com", 2, passkeysHidden)
+	for _, want := range []string{"This window offers no passkeys", "Insert your security key into the USB port", "the code or approval still goes to your phone", "tokenmaxr claude-web login --passkeys 2"} {
+		if !strings.Contains(hidden, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
+	reopen := signInPage("a@example.com", 2, passkeysReopen)
+	if !strings.Contains(reopen, "Close this window, then open it again") || strings.Contains(reopen, "offers no passkeys") {
+		t.Error("an open window's page asks for it to be opened again")
+	}
+	for _, p := range []string{hidden, reopen} {
+		if strings.Contains(p, "{{") {
+			t.Fatal("a placeholder was left in the page")
+		}
+	}
+}
+
+// The window opened on a machine without Bluetooth: started without
+// passkeys, with a page that says so and a note in the profile; asked for,
+// they stay.
+func TestSignInForHidesPasskeysWithoutBluetooth(t *testing.T) {
+	fakeBrowser(t)
+	old := phonePasskeys
+	phonePasskeys = func() bool { return false }
+	t.Cleanup(func() { phonePasskeys = old })
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+
+	p, err := SignInFor(dir, "a@example.com", "", nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := os.ReadFile(filepath.Join(p.Dir, signInPageFile))
+	if !strings.Contains(string(page), "This window offers no passkeys") || !windowHidesPasskeys(p.Dir) {
+		t.Fatalf("no Bluetooth: the page and the profile should say passkeys are off (note %v)", windowHidesPasskeys(p.Dir))
+	}
+	waitClosed(t, p.Dir)
+	if err := SignInClaudeProfile(dir, p.Slot, true); err != nil {
+		t.Fatal(err)
+	}
+	page, _ = os.ReadFile(filepath.Join(p.Dir, signInPageFile))
+	if strings.Contains(string(page), "passkeys") || windowHidesPasskeys(p.Dir) {
+		t.Fatal("passkeys asked for: an ordinary window")
+	}
+
+	// A machine that can use a phone's passkey: an ordinary window.
+	phonePasskeys = func() bool { return true }
+	waitClosed(t, p.Dir)
+	if _, err := AddClaudeProfile(dir, "a@example.com", false); err != nil {
+		t.Fatal(err)
+	}
+	page, _ = os.ReadFile(filepath.Join(p.Dir, signInPageFile))
+	if strings.Contains(string(page), "passkeys") || windowHidesPasskeys(p.Dir) {
+		t.Fatal("Bluetooth: an ordinary window")
+	}
+}
+
+// waitClosed waits for the fake browser (which exits at once) to let go of
+// the profile, as a window that was closed.
+func waitClosed(t *testing.T, profile string) {
+	t.Helper()
+	for i := 0; i < 100 && profileInUse(profile); i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if profileInUse(profile) {
+		t.Fatal("the fake browser still holds the profile")
 	}
 }

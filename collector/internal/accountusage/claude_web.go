@@ -167,7 +167,9 @@ var signInWindow = []string{"--window-position=120,80", "--window-size=1180,900"
 // (email; "" for any) with a link to the Claude sign-in page, and returns at
 // once. The owner signs in there and closes the window. It is a plain
 // browser: nothing is connected to it, so nothing can see what is typed.
-func ClaudeWebLogin(profile, email string, slot int) error {
+// On a machine that cannot use a phone's passkey the window offers none
+// (passkeys.go), unless passkeys asks for them.
+func ClaudeWebLogin(profile, email string, slot int, passkeys bool) error {
 	exe := FindBrowser(profile)
 	if exe == "" {
 		return ErrNoBrowser
@@ -184,17 +186,32 @@ func ClaudeWebLogin(profile, email string, slot int) error {
 	free, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	freeProfile(free, profile)
 	cancel()
+	// The owner's own window, if one is open: it keeps its switches.
+	open := profileInUse(profile)
+	hide, note := passkeyPlan(passkeys, phonePasskeys(), open, open && windowHidesPasskeys(profile))
 	page := filepath.Join(profile, signInPageFile)
-	if err := os.WriteFile(page, []byte(signInPage(email, slot)), 0o600); err != nil {
+	if err := os.WriteFile(page, []byte(signInPage(email, slot, note)), 0o600); err != nil {
 		return errors.New("could not write to the browser profile folder")
 	}
-	args := append([]string{"--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--new-window"}, signInWindow...)
-	cmd := exec.Command(exe, append(args, fileURL(page))...)
+	if !open {
+		notePasskeys(profile, hide)
+	}
+	cmd := exec.Command(exe, signInArgs(profile, fileURL(page), hide)...)
 	if err := cmd.Start(); err != nil {
 		return errors.New("could not start the browser")
 	}
 	go cmd.Wait()
 	return nil
+}
+
+// signInArgs is the sign-in window's command line: an ordinary window of
+// profile on page, without the passkey interface when hide.
+func signInArgs(profile, page string, hide bool) []string {
+	args := append([]string{"--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--new-window"}, signInWindow...)
+	if hide {
+		args = append(args, hidePasskeysArg)
+	}
+	return append(args, page)
 }
 
 // fileURL is path as a file: address.
