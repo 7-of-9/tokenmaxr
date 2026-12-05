@@ -1,7 +1,6 @@
 package app
 
 import (
-	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
 	"github.com/7-of-9/tokenmaxr/collector/internal/store"
 	"github.com/7-of-9/tokenmaxr/collector/internal/tray"
 )
@@ -102,7 +101,8 @@ func (d *Desktop) settingsState(cfg *store.Config, sec store.Secrets) tray.Setti
 
 // webAct runs a row of the Claude accounts section (Desktop.Click): its
 // heading opens and closes it, an account's row opens the sign-in window
-// for that account here. It reports whether act was one.
+// for that account here, or, for an account read here, its window on
+// claude.ai's usage page. It reports whether act was one.
 func (d *Desktop) webAct(act tray.Action) bool {
 	if act == tray.ActWebToggle {
 		d.mu.Lock()
@@ -133,7 +133,13 @@ func (d *Desktop) webAct(act tray.Action) bool {
 		return true
 	}
 	msg := ""
-	if err := d.a.signInClaude(acc.Email, accountusage.SignInLine{Acct: acc.Acct}, "the app's window"); err != nil {
+	if acc.CanOpen() {
+		// Read here: the account's own window, on its usage page.
+		if err := d.a.openClaudeUsage(acc.Acct); err != nil {
+			msg = "The account's window did not open: " + err.Error()
+			d.a.Log.Printf("app: claude usage window: %v", err)
+		}
+	} else if err := d.a.signInClaude(acc.Email, acc.Line, "the app's window"); err != nil {
 		msg = "The sign-in window did not open: " + err.Error()
 		d.a.Log.Printf("app: claude sign-in: %v", err)
 	}

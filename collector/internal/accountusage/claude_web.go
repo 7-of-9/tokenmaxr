@@ -170,6 +170,29 @@ var signInWindow = []string{"--window-position=120,80", "--window-size=1180,900"
 // On a machine that cannot use a phone's passkey the window offers none
 // (passkeys.go), unless passkeys asks for them.
 func ClaudeWebLogin(profile, email string, slot int, passkeys bool) error {
+	return claudeWebWindow(profile, passkeys, func(note passkeyNote) (string, error) {
+		page := filepath.Join(profile, signInPageFile)
+		if err := os.WriteFile(page, []byte(signInPage(email, slot, note)), 0o600); err != nil {
+			return "", errors.New("could not write to the browser profile folder")
+		}
+		return fileURL(page), nil
+	})
+}
+
+// ClaudeWebUsage opens an ordinary, visible browser window in profile on
+// claude.ai's usage page, the page the hidden reading reads, for the owner
+// to see it for himself (owner direction 2026-12-05: "have the profile pop
+// up ... bring me directly to the settings page so I can eyeball myself
+// manually"). Like the sign-in window it is a plain browser.
+func ClaudeWebUsage(profile string, passkeys bool) error {
+	return claudeWebWindow(profile, passkeys, func(passkeyNote) (string, error) {
+		return claudeWebBase + "/settings/usage", nil
+	})
+}
+
+// claudeWebWindow opens a visible window of profile on the address page
+// gives (passed what the window may say about passkeys) and returns at once.
+func claudeWebWindow(profile string, passkeys bool, page func(passkeyNote) (string, error)) error {
 	exe := FindBrowser(profile)
 	if exe == "" {
 		return ErrNoBrowser
@@ -189,14 +212,14 @@ func ClaudeWebLogin(profile, email string, slot int, passkeys bool) error {
 	// The owner's own window, if one is open: it keeps its switches.
 	open := profileInUse(profile)
 	hide, note := passkeyPlan(passkeys, phonePasskeys(), open, open && windowHidesPasskeys(profile))
-	page := filepath.Join(profile, signInPageFile)
-	if err := os.WriteFile(page, []byte(signInPage(email, slot, note)), 0o600); err != nil {
-		return errors.New("could not write to the browser profile folder")
+	addr, err := page(note)
+	if err != nil {
+		return err
 	}
 	if !open {
 		notePasskeys(profile, hide)
 	}
-	cmd := exec.Command(exe, signInArgs(profile, fileURL(page), hide)...)
+	cmd := exec.Command(exe, signInArgs(profile, addr, hide)...)
 	if err := cmd.Start(); err != nil {
 		return errors.New("could not start the browser")
 	}

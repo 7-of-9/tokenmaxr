@@ -474,6 +474,9 @@ a.limits-resets:focus-visible { outline: 2px solid var(--resets); outline-offset
 .limits-resets-by { flex: none; color: var(--gh-muted); font-size: 12px; line-height: 25px; white-space: nowrap; cursor: default; }
 .limits-resets-by.is-soon { color: var(--lim-warn); }
 
+/* A Claude account read from claude.ai with no unused reset: said quietly, where the reset button would be. */
+.limits-resets-none { flex: none; color: var(--gh-muted); font-size: 12px; line-height: 25px; white-space: nowrap; cursor: help; }
+
 /* Other's lines end in their reason, which takes the push to the right instead. */
 .limits-unmetered__line .limits-resets-group { margin-left: 0; }
 

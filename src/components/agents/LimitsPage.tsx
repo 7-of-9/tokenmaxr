@@ -324,10 +324,24 @@ function ReaderNote({ account }: { account: Account }) {
   return <a className={`limits-reader is-link${tone}`} href={signInLink(account)} title={tip} aria-label={tip}>{text}</a>
 }
 
+/** Where and when claude.ai was read for an account: "STUDIO 5 Dec, 07:36, MINI 5 Dec, 07:10". */
+const readOn = (account: Account) =>
+  account.readers.filter(r => r.state === 'ok').map(r => `${r.machine} ${READ_AT.format(new Date(r.at))}`).join(', ')
+
+/**
+ * A Claude account read from claude.ai that holds no unused reset says so (owner direction 2026-12-05: the sign-in
+ * button went and nothing showed in its place, "we need to confirm that explicitly"), quietly, with where and when.
+ */
+function NoResets({ account }: { account: Account }) {
+  if (account.provider !== 'anthropic' || !account.readers.some(r => r.state === 'ok')) return null
+  const tip = `No unused limit resets on claude.ai · read on ${readOn(account)}`
+  return <span className="limits-resets-none" title={tip} role="note" aria-label={tip}>no resets</span>
+}
+
 function ResetsTag({ account, now }: { account: Account; now: number }) {
   const count = resetCount(account)
   const note = <ReaderNote account={account} />
-  if (count === 0) return <span className="limits-resets-group">{note}</span>
+  if (count === 0) return <span className="limits-resets-group">{note}<NoResets account={account} /></span>
   const first = account.resets[0].expiresAt
   // Claude Code records only that a reset is held, not how many: "1+".
   const atLeast = account.resets.some(held => held.atLeast)
@@ -340,7 +354,7 @@ function ResetsTag({ account, now }: { account: Account; now: number }) {
     atLeast ? `at least ${count} limit reset${count === 1 ? '' : 's'} available` : `${count} limit reset${count === 1 ? '' : 's'} available`,
     kinds,
     page ? `opens ${page.site}: be signed in there as ${account.email || 'this account'} to use one` : '',
-    account.readers.some(r => r.state === 'ok') ? `read from claude.ai on ${account.readers.filter(r => r.state === 'ok').map(r => `${r.machine} ${READ_AT.format(new Date(r.at))}`).join(', ')}` : '',
+    account.readers.some(r => r.state === 'ok') ? `read from claude.ai on ${readOn(account)}` : '',
   ].filter(Boolean).join(' · ')
   const soon = first !== null && first - now < 2 * 86_400_000 ? ' is-soon' : ''
   // Each kind by name when the source names them ("2 Fable · 1 Weekly", "2 Full resets"); else the count alone.

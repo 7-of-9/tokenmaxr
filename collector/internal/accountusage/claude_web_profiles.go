@@ -221,6 +221,30 @@ func openSignIn(p ClaudeProfile, email string, line SignInLine, now time.Time, p
 	return nil
 }
 
+// OpenClaudeUsage opens, in the profile that reads the account acct (as
+// hashOf hashes accounts), a window on claude.ai's usage page
+// (ClaudeWebUsage). Like a sign-in window, it is noted so that the profile
+// is read again as soon as the window is closed.
+func OpenClaudeUsage(browserDir, acct string, hashOf func(accountUUID string) string, now time.Time) (ClaudeProfile, error) {
+	if acct == "" || hashOf == nil {
+		return ClaudeProfile{}, errors.New("no profile here reads that account")
+	}
+	for _, p := range ClaudeProfiles(browserDir) {
+		if p.AccountUUID == "" || hashOf(p.AccountUUID) != acct {
+			continue
+		}
+		if err := ClaudeWebUsage(p.Dir, false); err != nil {
+			return ClaudeProfile{}, err
+		}
+		r := readReader(p.Dir)
+		r.SignInAt = now.UTC().Truncate(time.Second)
+		writeReader(p.Dir, r)
+		p.ClaudeReader, p.InUse = r, true
+		return p, nil
+	}
+	return ClaudeProfile{}, errors.New("no profile here reads that account")
+}
+
 // SignInClaudeProfile opens profile number slot's sign-in window again (a
 // window already open gets the page as a new tab, and comes to the front).
 // passkeys asks for a window that offers passkeys whatever the machine.

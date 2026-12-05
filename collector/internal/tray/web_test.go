@@ -39,10 +39,27 @@ func TestWebAccountSays(t *testing.T) {
 			t.Errorf("%+v: %q (can sign in %v), want %q (%v)", c.a, got, c.a.CanSignIn(), c.want, c.can)
 		}
 	}
+	// Read here, the row opens the account's own window; read elsewhere only,
+	// there is nothing to open here.
+	for _, c := range []struct {
+		a    WebAccount
+		want bool
+	}{
+		{WebAccount{State: WebSignedIn, Where: []string{WebHere}}, true},
+		{WebAccount{State: WebSignedIn, Where: []string{WebHere, "MINI"}}, true},
+		{WebAccount{State: WebSignedIn, Where: []string{"MINI"}}, false},
+		{WebAccount{State: WebSignedOut, Where: []string{WebHere}}, false},
+		{WebAccount{State: WebNeeded}, false},
+	} {
+		if c.a.CanOpen() != c.want {
+			t.Errorf("%+v: can open %v, want %v", c.a, c.a.CanOpen(), c.want)
+		}
+	}
 }
 
 // The Claude row heads the section: it opens and closes it, and the
-// accounts follow it; only the rows that need a sign-in are actions.
+// accounts follow it; the rows that need a sign-in, and those read here (they
+// open the account's usage page), are actions.
 func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 	in := webInput()
 	in.Providers = append(in.Providers, recent.Summary{Provider: "openai", LastTS: now.Add(-9 * time.Hour), LastTokens: 5, PastDay: 5, PastMonth: 5})
@@ -50,7 +67,7 @@ func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 	text := SheetText(rows, "")
 	want := strings.Join([]string{
 		"Claude ▼   8 h ago   +787K  │   24h 194M   30d 13.5B   [click: claude-accounts]",
-		"  a@example.com   signed in here",
+		"  a@example.com   signed in here   [action: claude-sign-in-0]",
 		"  b@example.com   signed in on MINI",
 		"  c@example.com   sign in here   [action: claude-sign-in-2]",
 		"OpenAI     9 h ago      +5  │   24h    5   30d     5",
@@ -71,8 +88,11 @@ func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 	if acct.Row != RowAccount || acct.Tone != ToneWarn || acct.Cells != [5]string{"c@example.com", "sign in here"} || !acct.Hoverable() {
 		t.Fatalf("an account that needs a sign-in: %+v", acct)
 	}
-	if ok := rows[i+1]; ok.Tone != ToneOK || ok.Clickable() || ok.Hoverable() {
-		t.Fatalf("an account read here does nothing: %+v", ok)
+	if ok := rows[i+1]; ok.Tone != ToneOK || !ok.Hoverable() {
+		t.Fatalf("an account read here opens its usage page: %+v", ok)
+	}
+	if far := rows[i+2]; far.Tone != ToneOK || far.Clickable() || far.Hoverable() {
+		t.Fatalf("an account read on another machine only does nothing here: %+v", far)
 	}
 
 	// Closed: the heading only, with the closed mark.
@@ -101,7 +121,7 @@ func TestWebRowsWithoutAClaudeRow(t *testing.T) {
 	in.Providers = nil
 	in.Web.Error = "The sign-in window did not open: no browser"
 	text := SheetText(Popup(Evaluate(in)), "")
-	want := "----\nClaude accounts ▼   [action: claude-accounts]\n  a@example.com   signed in here\n"
+	want := "----\nClaude accounts ▼   [action: claude-accounts]\n  a@example.com   signed in here   [action: claude-sign-in-0]\n"
 	if !strings.Contains(text, want) || !strings.Contains(text, "  The sign-in window did not open: no browser\n") {
 		t.Fatalf("rows:\n%s", text)
 	}

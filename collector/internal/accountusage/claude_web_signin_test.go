@@ -234,6 +234,49 @@ func TestSignInForKeepsTheDashboardLine(t *testing.T) {
 	}
 }
 
+// A row signed in here opens that account's own profile on its usage page,
+// and the profile is read again once that window is closed.
+func TestOpenClaudeUsage(t *testing.T) {
+	fakeBrowser(t)
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	hashOf := func(uuid string) string { return "a_" + uuid }
+	for _, email := range []string{"a@example.com", "b@example.com"} {
+		if _, err := SignInFor(dir, email, SignInLine{}, hashOf, now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		// Both windows were closed unused: the next sign-in takes a new profile.
+		p, _ := ClaudeProfileFor(dir, 1)
+		if email == "b@example.com" {
+			p, _ = ClaudeProfileFor(dir, 2)
+		}
+		writeReader(p.Dir, ClaudeReader{AccountUUID: map[string]string{"a@example.com": "u1", "b@example.com": "u2"}[email], Email: email,
+			State: ReaderOK, AttemptAt: now.Add(-30 * time.Minute), ReadAt: now.Add(-30 * time.Minute)})
+	}
+	p, err := OpenClaudeUsage(dir, "a_u2", hashOf, now)
+	if err != nil || p.Slot != 2 || !p.InUse {
+		t.Fatalf("the profile reading u2: %+v, %v", p, err)
+	}
+	r := readReader(p.Dir)
+	if !r.SignInAt.Equal(now) || r.AccountUUID != "u2" || r.Wanted != "" {
+		t.Fatalf("its record: %+v", r)
+	}
+	if q, _ := ClaudeProfileFor(dir, 2); !q.due(now.Add(time.Minute)) {
+		t.Fatal("not read again once its window is closed")
+	}
+	if one := readReader(filepath.Join(dir, "claude")); !one.SignInAt.IsZero() {
+		t.Fatalf("the other profile was touched: %+v", one)
+	}
+	for _, acct := range []string{"a_u3", ""} {
+		if _, err := OpenClaudeUsage(dir, acct, hashOf, now); err == nil {
+			t.Errorf("no profile here reads %q, yet a window opened", acct)
+		}
+	}
+	if _, err := OpenClaudeUsage(dir, "a_u1", nil, now); err == nil {
+		t.Error("opened without a way to hash the accounts")
+	}
+}
+
 func TestSignInStatus(t *testing.T) {
 	now := time.Date(2026, 12, 5, 6, 40, 0, 0, time.UTC)
 	hashOf := func(id string) string { return "a_" + id }

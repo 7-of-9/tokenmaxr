@@ -1,6 +1,7 @@
 package tray
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -10,8 +11,11 @@ import (
 // provider row, one row per Claude account of the fleet saying where its
 // sign-in to the Claude website stands, which is what reads its unused
 // limit resets: signed in on this machine or another, or not read by any,
-// and then the row opens the sign-in window here. The Claude row opens and
-// closes the section.
+// and then the row opens the sign-in window here. A row signed in here opens
+// that account's own browser window on claude.ai's usage page (owner
+// direction 2026-12-05: "click that signed in here and have the profile pop
+// up ... directly to the settings page so I can eyeball myself"). The Claude
+// row opens and closes the section.
 
 // WebState is where an account's website sign-in stands.
 type WebState int
@@ -72,6 +76,12 @@ const (
 // CanSignIn reports whether the account's row opens the sign-in window
 // here: every state but read somewhere already.
 func (a WebAccount) CanSignIn() bool { return a.State != WebSignedIn }
+
+// CanOpen reports whether the account's row opens its browser window here on
+// claude.ai's usage page: it is read here.
+func (a WebAccount) CanOpen() bool {
+	return a.State == WebSignedIn && slices.Contains(a.Where, WebHere)
+}
 
 // Says is the account's state in a few words: "signed in here",
 // "signed in on MINI", "signed in here and on MINI", "sign in here",
@@ -179,7 +189,8 @@ func webFold(w WebSection) Fold {
 
 // WebRows are the section's rows under its heading (the Claude provider
 // row): one per account, its name and state in two columns; none while the
-// section is closed. A row that opens the sign-in window is an action row.
+// section is closed. A row that opens a window (a sign-in, or the usage page
+// of an account read here) is an action row.
 func WebRows(w WebSection) []PanelLine {
 	if !w.Open || len(w.Accounts) == 0 {
 		return nil
@@ -193,7 +204,7 @@ func WebRows(w WebSection) []PanelLine {
 	for i, a := range w.Accounts {
 		l := PanelLine{Text: settingsIndent + text[i], Kind: LineAction, Row: RowAccount, Tone: a.tone()}
 		l.Cells[0], l.Cells[1] = clip(strings.TrimSpace(a.Name), webCellMax), cells[i][1]
-		if a.CanSignIn() {
+		if a.CanSignIn() || a.CanOpen() {
 			l.Action = WebSignInAction(i)
 		}
 		out = append(out, l)

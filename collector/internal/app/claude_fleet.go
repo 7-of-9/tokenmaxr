@@ -21,6 +21,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -184,6 +185,11 @@ type webAccount struct {
 	// Acct is the fleet's hash of the account, Email its address ("" when
 	// no machine knows it).
 	Acct, Email string
+	// Line is the dashboard line a sign-in window opened from the app is
+	// for, as the dashboard's own button names it (accountusage.SignInLine):
+	// its personal line, else its first; the account alone when no row
+	// names an organisation. With it the dashboard shows that sign-in too.
+	Line accountusage.SignInLine
 }
 
 // webProfile is one of this machine's Claude browser profiles, for the
@@ -196,8 +202,9 @@ type webProfile struct {
 	// State is the last attempt's outcome (accountusage.ReaderOK, ...).
 	State string
 	// Read: it has read the account's page at least once. Opening: its
-	// sign-in window is open.
-	Read, Opening bool
+	// sign-in window is open. Reading: its window was closed and the reading
+	// it waits for has not run yet.
+	Read, Opening, Reading bool
 	// For is the account of the dashboard line its window was opened from,
 	// and Status how that sign-in stands while it does not read the line
 	// (accountusage.SignInStatus; "" when there is nothing to say).
@@ -232,6 +239,7 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 	}
 	type account struct {
 		email   string
+		line    accountusage.SignInLine
 		readers map[string]reader
 	}
 	accts := map[string]*account{}
@@ -270,6 +278,12 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 			if e := limits.EmailOf(r.Label); e != "" && a.email == "" {
 				a.email = e
 			}
+			if r.Org != "" && linkKinds[r.OrgKind] {
+				l := accountusage.SignInLine{Acct: r.Acct, Org: r.Org, Kind: r.OrgKind}
+				if !a.line.Complete() || lineBefore(l, a.line) {
+					a.line = l
+				}
+			}
 			if r.Window != "resets" || r.Scope != limits.ReaderScope {
 				continue
 			}
@@ -284,13 +298,14 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 			put(a, machine, r.Status, at)
 		}
 	}
-	opening := map[string]bool{} // by lower-case email
+	opening, reading := map[string]bool{}, map[string]bool{} // by lower-case email
 	for _, p := range profiles {
-		if p.Opening {
-			for _, e := range []string{p.Wanted, p.Email} {
-				if e != "" {
-					opening[strings.ToLower(e)] = true
-				}
+		for _, e := range []string{p.Wanted, p.Email} {
+			if e != "" && p.Opening {
+				opening[strings.ToLower(e)] = true
+			}
+			if e != "" && p.Reading {
+				reading[strings.ToLower(e)] = true
 			}
 		}
 		if p.For != "" && p.Status != "" && p.Status != accountusage.ReaderRemoved {
@@ -319,12 +334,15 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 		if a.email == "" {
 			a.email = limits.EmailOf(labels[acct])
 		}
-		w := webAccount{Acct: acct, Email: a.email}
+		w := webAccount{Acct: acct, Email: a.email, Line: a.line}
+		if !w.Line.Complete() {
+			w.Line = accountusage.SignInLine{Acct: acct}
+		}
 		w.Name = a.email
 		if w.Name == "" {
 			w.Name = "account " + strings.TrimPrefix(acct, "a_")[:min(8, len(strings.TrimPrefix(acct, "a_")))]
 		}
-		var in, open, reading, lapsed []string
+		var in, open, being, lapsed []string
 		trouble, why := []string(nil), ""
 		for _, m := range slices.Sorted(maps.Keys(a.readers)) {
 			r := a.readers[m]
@@ -335,7 +353,7 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 			case accountusage.ReaderWindowOpen:
 				open = append(open, m)
 			case accountusage.ReaderReading:
-				reading = append(reading, m)
+				being = append(being, m)
 			case accountusage.ReaderSignedOut:
 				lapsed = append(lapsed, m)
 			default:
@@ -359,8 +377,10 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 			w.State = tray.WebOpening
 		case len(open) > 0:
 			w.State, w.Where = tray.WebOpening, hereFirst(open)
-		case len(reading) > 0:
-			w.State, w.Where = tray.WebReading, hereFirst(reading)
+		case len(being) > 0:
+			w.State, w.Where = tray.WebReading, hereFirst(being)
+		case a.email != "" && reading[strings.ToLower(a.email)]:
+			w.State, w.Where = tray.WebReading, []string{tray.WebHere}
 		case len(trouble) > 0:
 			w.State, w.Where, w.Why = tray.WebTrouble, hereFirst(trouble), why
 		case len(lapsed) > 0:
@@ -398,11 +418,13 @@ func (a *App) claudeWebAccounts(cfg *store.Config, sec store.Secrets, owners []f
 	hashOf := func(id string) string { return model.AccountHash(k, model.ProviderAnthropic, id) }
 	var profiles []webProfile
 	for _, p := range accountusage.ClaudeProfiles(paths.Browser(a.Home)) {
+		pending := p.SignInAt.After(p.AttemptAt)
 		wp := webProfile{Email: p.Email, Wanted: p.Wanted, State: p.State, Read: !p.ReadAt.IsZero(),
 			// A window opened since the last attempt (the hidden reading
 			// holds the profile too, briefly). The browser takes a moment
 			// to take the profile, so a window just opened counts.
-			Opening: p.SignInAt.After(p.AttemptAt) && (p.InUse || now.Sub(p.SignInAt) < webOpeningGrace)}
+			Opening: pending && (p.InUse || now.Sub(p.SignInAt) < webOpeningGrace)}
+		wp.Reading = pending && !wp.Opening
 		if p.AccountUUID != "" {
 			wp.Acct = hashOf(p.AccountUUID)
 		}
@@ -433,4 +455,94 @@ func (a *App) signInClaude(email string, line accountusage.SignInLine, from stri
 		a.Log.Printf("claude-web: sign-in window #%d opened from %s", p.Slot, from)
 	}
 	return nil
+}
+
+// lineBefore orders the lines an account's rows name, for the one a sign-in
+// opened from the app is for: its personal line first, then by kind and
+// organisation, so the choice holds from one reading to the next.
+func lineBefore(x, y accountusage.SignInLine) bool {
+	if (x.Kind == "personal") != (y.Kind == "personal") {
+		return x.Kind == "personal"
+	}
+	if x.Kind != y.Kind {
+		return x.Kind < y.Kind
+	}
+	return x.Org < y.Org
+}
+
+// openClaudeUsage opens, in the profile here that reads the account acct,
+// its window on claude.ai's usage page (accountusage.OpenClaudeUsage).
+func (a *App) openClaudeUsage(acct string) error {
+	sec, err := store.LoadSecrets(a.Home)
+	k := sec.Key()
+	if err != nil || len(k) == 0 {
+		return errors.New("this machine holds no fleet key")
+	}
+	hashOf := func(uuid string) string { return model.AccountHash(k, model.ProviderAnthropic, uuid) }
+	p, err := accountusage.OpenClaudeUsage(paths.Browser(a.Home), acct, hashOf, a.Now())
+	if err != nil {
+		return err
+	}
+	if a.Log != nil {
+		a.Log.Printf("claude-web: usage window #%d opened from the app's window", p.Slot)
+	}
+	return nil
+}
+
+// signInWatchEvery is how often the desktop app looks at this machine's
+// sign-in windows (Desktop.watchSignIns).
+const signInWatchEvery = 2 * time.Second
+
+// openSignIns are this machine's profiles with a window open since their
+// last reading (a sign-in or usage window, or the hidden reading itself), and
+// those whose window is closed and whose reading has not run yet, by number.
+func openSignIns(browserDir string) (open, due map[int]bool) {
+	open, due = map[int]bool{}, map[int]bool{}
+	for _, p := range accountusage.ClaudeProfiles(browserDir) {
+		if !p.SignInAt.After(p.AttemptAt) {
+			continue
+		}
+		if p.InUse {
+			open[p.Slot] = true
+		} else {
+			due[p.Slot] = true
+		}
+	}
+	return open, due
+}
+
+// watchSignIns notices at once a window opened or closed on one of this
+// machine's Claude profiles (owner report 2026-12-05: he closed the sign-in
+// window and the app still said it was open, until its next round, up to a
+// minute later). A window opened, here or from a dashboard link handled by
+// another process, redraws the list; one closed with its reading still to
+// run asks for a round now, which runs it and sends the result, and redraws.
+func (d *Desktop) watchSignIns() {
+	t := time.NewTicker(signInWatchEvery)
+	defer t.Stop()
+	dir := paths.Browser(d.a.Home)
+	was, _ := openSignIns(dir)
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-t.C:
+		}
+		open, due := openSignIns(dir)
+		changed, closed := len(open) != len(was), false
+		for s := range was {
+			if !open[s] {
+				changed = true
+				closed = closed || due[s]
+			}
+		}
+		was = open
+		if closed {
+			d.requestTick(tickPlain)
+		}
+		if changed {
+			d.load(nil)
+			d.Refresh()
+		}
+	}
 }

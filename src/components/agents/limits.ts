@@ -882,6 +882,9 @@ export function mockLimits(now: number): LimitRow[] {
     // stopped by claude.ai's browser check.
     row({ id: 'm28', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'Studio PC', acct: 'a_00000000000000d1', label: 'both@example.dev', org: 'a_00000000000000e1', orgKind: 'team', count: 0, status: 'window-open', observedAt: at(-4 * MIN) }),
     row({ id: 'm29', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', acct: 'a_00000000000000d1', label: 'both@example.dev', org: 'a_00000000000000e2', orgKind: 'personal', count: 0, status: 'blocked', observedAt: at(-12 * MIN) }),
+    // Read from claude.ai, no unused reset held: the line says "no resets" (owner direction 2026-12-05).
+    row({ id: 'm30', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000c1', label: 'quiet@example.com', plan: 'Max (5x)', usedPercent: 26, status: 'ok', resetsAt: at(10 * H), observedAt: at(-23 * H) }),
+    row({ id: 'm31', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'Studio PC', acct: 'a_00000000000000c1', label: 'quiet@example.com', count: 0, status: 'ok', observedAt: at(-7 * MIN) }),
     // The Team seat's week written by an older collector before organisations were reported: the Team account
     // has a newer reading of it, so it is not shown.
     row({ id: 'm16', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Example Team', plan: 'Team', usedPercent: 97, resetsAt: at(1 * D), observedAt: at(-2 * D) }),

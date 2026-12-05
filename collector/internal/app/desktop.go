@@ -209,6 +209,7 @@ func (a *App) Desktop(ctx context.Context, o DesktopOptions) error {
 	go func() { defer wg.Done(); d.collect() }()
 	go func() { defer wg.Done(); d.watch() }()
 	go d.netWatch(defaultNetWatcher())
+	go d.watchSignIns()
 	if !o.Watchdog && a.needsFirstRunSettings() {
 		// Publishing nowhere yet: show the GitHub sign-in once.
 		a.markFirstRunSettings()

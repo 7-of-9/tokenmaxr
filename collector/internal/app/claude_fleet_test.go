@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -231,5 +234,79 @@ func TestWebAccountsSignInsUnderWay(t *testing.T) {
 		if w.State != tray.WebSignedIn && !w.CanSignIn() {
 			t.Errorf("%s: its row does not open the sign-in window", w.Name)
 		}
+	}
+}
+
+// A sign-in opened from the app names the account's dashboard line as the
+// dashboard's own button does: its personal line, else its first by kind and
+// organisation; the account alone when no row names an organisation.
+func TestWebAccountsLine(t *testing.T) {
+	now := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	row := func(acct, org, kind string) ghpub.OwnerRow {
+		r := fleetRow(acct, acct[2:]+"@example.com", "week", "", "", "ok", now)
+		r.Org, r.OrgKind = org, kind
+		return r
+	}
+	owners := []fleetOwner{{Label: "MINI", Rows: []ghpub.OwnerRow{
+		row("a_both", "a_team", "team"), row("a_both", "a_mine", "personal"),
+		row("a_teams", "a_t2", "team"), row("a_teams", "a_t1", "team"), row("a_teams", "a_e", "enterprise"),
+		row("a_bare", "", ""), row("a_odd", "a_x", "something"),
+	}}}
+	want := map[string]accountusage.SignInLine{
+		"a_both":  {Acct: "a_both", Org: "a_mine", Kind: "personal"},
+		"a_teams": {Acct: "a_teams", Org: "a_e", Kind: "enterprise"},
+		"a_bare":  {Acct: "a_bare"},
+		"a_odd":   {Acct: "a_odd"},
+	}
+	for _, w := range webAccounts(owners, nil, nil, "HERE-PC", now) {
+		if w.Line != want[w.Acct] {
+			t.Errorf("%s: line %+v, want %+v", w.Acct, w.Line, want[w.Acct])
+		}
+	}
+}
+
+// A sign-in window closed here, its reading still to run, says so at once,
+// whether or not the window named a dashboard line.
+func TestWebAccountsBeingReadHere(t *testing.T) {
+	now := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	profiles := []webProfile{
+		{Wanted: "one@example.com", Reading: true},
+		{Wanted: "two@example.com", Opening: true},
+	}
+	// Their accounts as the fleet's rows name them (Claude Code's own).
+	owners := []fleetOwner{{Label: "MINI", Rows: []ghpub.OwnerRow{
+		fleetRow("a_1", "one@example.com", "week", "", "", "ok", now),
+		fleetRow("a_2", "two@example.com", "week", "", "", "ok", now),
+	}}}
+	got := webAccounts(owners, profiles, nil, "HERE-PC", now)
+	want := []string{"one@example.com: being read here", "two@example.com: sign-in window open"}
+	if !slices.Equal(says(got), want) {
+		t.Fatalf("got %q, want %q", says(got), want)
+	}
+}
+
+// The windows the app watches: open since the last reading, or closed with
+// the reading still to run; a profile read since its window was opened is
+// neither.
+func TestOpenSignIns(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	write := func(slot int, r accountusage.ClaudeReader) {
+		p := filepath.Join(dir, "claude")
+		if slot > 1 {
+			p += "-" + strconv.Itoa(slot)
+		}
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(p, "tokenmaxr-browser.txt"), []byte("chrome\n"), 0o600)
+		b, _ := json.Marshal(r)
+		os.WriteFile(filepath.Join(p, "tokenmaxr-reader.json"), b, 0o600)
+	}
+	write(1, accountusage.ClaudeReader{SignInAt: now, AttemptAt: now.Add(-time.Hour)})
+	write(2, accountusage.ClaudeReader{SignInAt: now.Add(-time.Hour), AttemptAt: now})
+	open, due := openSignIns(dir)
+	if len(open) != 0 || !due[1] || due[2] || len(due) != 1 {
+		t.Fatalf("open %v, due %v", open, due)
 	}
 }
