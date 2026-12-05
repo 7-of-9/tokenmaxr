@@ -95,7 +95,7 @@ func LineOf(a dash.Account, now time.Time, loc *time.Location) AccountLine {
 		if week.ResetsAt != nil {
 			at := *week.ResetsAt
 			sev := clamp01(float64(at.Sub(now)) / float64(7*24*time.Hour))
-			top = append(top, Chip{Text: "resets in " + dash.ResetClock(at.Sub(now)) + " · " + resetDate(at, loc), Tone: ChipLevel, Severity: sev})
+			top = append(top, Chip{Text: "resets in " + dash.ResetClock(at.Sub(now)) + " · " + soonDate(at, now, loc), Tone: ChipLevel, Severity: sev})
 		} else {
 			top = append(top, Chip{Text: "reset time unavailable", Tone: ChipDim})
 		}
@@ -247,6 +247,16 @@ func ChipText(chips []Chip) string {
 func resetDate(t time.Time, loc *time.Location) string {
 	t = t.In(loc).Round(time.Minute)
 	return t.Format("Mon 2 Jan, 15:04")
+}
+
+// soonDate is a reset in the coming six days by its weekday and time ("Sat
+// 18:00"), as the page's clock() names one, else resetDate: short enough
+// for the window's width beside its countdown.
+func soonDate(t, now time.Time, loc *time.Location) string {
+	if d := t.Sub(now); d > 0 && d < 6*24*time.Hour {
+		return t.In(loc).Round(time.Minute).Format("Mon 15:04")
+	}
+	return resetDate(t, loc)
 }
 
 // dayMonth is "9 Dec".

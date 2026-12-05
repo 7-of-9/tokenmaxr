@@ -511,6 +511,9 @@ func (a Action) String() string {
 	if i, ok := a.WebSignIn(); ok {
 		return "claude-sign-in-" + strconv.Itoa(i)
 	}
+	if i, ok := a.OthersToggle(); ok {
+		return "accounts-" + strconv.Itoa(i)
+	}
 	return "action-" + strconv.Itoa(int(a))
 }
 

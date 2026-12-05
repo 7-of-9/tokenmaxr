@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -140,6 +141,9 @@ type Desktop struct {
 	web       []webAccount
 	webClosed bool
 	webErr    string
+	// othersOpen are the other providers whose accounts show (closed until
+	// clicked).
+	othersOpen map[string]bool
 	// fleet are the fleet's owner files, read after a tick when due;
 	// limits the server's limit rows (the dashboard's lines), likewise.
 	fleet  fleetOwners
@@ -836,6 +840,7 @@ func (d *Desktop) draw() {
 	in.TickEvery, in.NextTick = d.every(in.Pinned), d.next
 	in.Settings.Open, in.Settings.Error = d.settingsOpen, d.settingsErr
 	in.Web.Open, in.Web.Error = !d.webClosed, d.webErr
+	in.Web.OthersOpen = maps.Clone(d.othersOpen)
 	panel := d.panel
 	u := d.ui
 	d.mu.Unlock()

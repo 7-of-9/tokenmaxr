@@ -36,7 +36,7 @@ func TestLineOf(t *testing.T) {
 		Payer:   &dash.Payer{Code: "ACME", Name: "Acme"}, ObservedAt: now.Add(-2 * time.Minute), State: "ready",
 	}
 	got := LineOf(a, now, time.UTC)
-	wantTop := []string{"ACME", "Max 20x", "61% left this week", "resets in 3d 4h 12m · Tue 8 Dec, 13:12"}
+	wantTop := []string{"ACME", "Max 20x", "61% left this week", "resets in 3d 4h 12m · Tue 13:12"}
 	if !slices.Equal(texts(got.Top), wantTop) {
 		t.Errorf("top %q, want %q", texts(got.Top), wantTop)
 	}
@@ -75,47 +75,60 @@ func TestLineOf(t *testing.T) {
 	}
 }
 
-// The account rows carry their lines, two rows each, and the other
-// providers' rows open on their accounts with the Claude row's fold.
+// The account rows carry their lines (one row when both fit in one, else
+// two), and each other provider's row opens on its accounts by itself,
+// closed until clicked.
 func TestAccountLineRows(t *testing.T) {
-	line := AccountLine{Top: []Chip{{Text: "ACME", Tone: ChipTag}, {Text: "Max"}}, Rest: []Chip{{Text: "read just now", Tone: ChipDim}}}
+	short := AccountLine{Top: []Chip{{Text: "ACME", Tone: ChipTag}, {Text: "Max"}}, Rest: []Chip{{Text: "read just now", Tone: ChipDim}}}
+	long := AccountLine{Top: []Chip{{Text: "Max 20x"}, {Text: "61% left this week", Tone: ChipLevel}, {Text: "resets in 3d 4h 12m · Tue 8 Dec, 13:12", Tone: ChipLevel}},
+		Rest: []Chip{{Text: "5h 77% left", Tone: ChipLevel}, {Text: "read just now", Tone: ChipDim}}}
 	w := WebSection{Open: true,
-		Accounts: []WebAccount{{Name: "one@example.com", State: WebSignedIn, Where: []string{WebHere}, Lines: []AccountLine{line}}},
-		Others:   []ProviderAccounts{{Provider: "openai", Name: "Codex", Accounts: []OtherAccount{{Name: "two@example.com", Lines: []AccountLine{line}}}}},
+		Accounts: []WebAccount{{Name: "one@example.com", State: WebSignedIn, Where: []string{WebHere}, Lines: []AccountLine{long}}},
+		Others:   []ProviderAccounts{{Provider: "openai", Name: "Codex", Accounts: []OtherAccount{{Name: "two@example.com", Lines: []AccountLine{short}}}}},
 	}
 	v := View{Machine: "STUDIO", Providers: []ProviderLine{{Provider: "anthropic", Name: "Claude"}, {Provider: "openai", Name: "Codex"}}}
-	lines := panel(v, w)
-	var got []string
-	for _, l := range lines {
-		switch l.Row {
-		case RowProvider:
-			got = append(got, "provider "+l.Cells[0]+" fold="+map[Fold]string{FoldNone: "none", FoldOpen: "open", FoldClosed: "closed"}[l.Fold])
-		case RowAccount:
-			got = append(got, "account "+l.Cells[0])
-		case RowLimits:
-			got = append(got, "line "+ChipText(l.Chips[:]))
+	rows := func() []string {
+		var got []string
+		for _, l := range panel(v, w) {
+			switch l.Row {
+			case RowProvider:
+				got = append(got, "provider "+l.Cells[0]+" fold="+map[Fold]string{FoldNone: "none", FoldOpen: "open", FoldClosed: "closed"}[l.Fold]+" "+l.Action.String())
+			case RowAccount:
+				got = append(got, "account "+l.Cells[0])
+			case RowLimits:
+				got = append(got, "line "+ChipText(l.Chips[:]))
+			}
 		}
+		return got
 	}
 	want := []string{
-		"provider Claude fold=open", "account one@example.com", "line [ACME] · Max", "line read just now",
-		"provider Codex fold=open", "account two@example.com", "line [ACME] · Max", "line read just now",
+		"provider Claude fold=open claude-accounts", "account one@example.com",
+		"line Max 20x · 61% left this week · resets in 3d 4h 12m · Tue 8 Dec, 13:12", "line 5h 77% left · read just now",
+		"provider Codex fold=closed accounts-0",
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if got := rows(); !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
-	// Closed, no account rows.
+	if !OthersAction(0).Stays() {
+		t.Error("opening a provider's accounts closes the popup")
+	}
+	w.OthersOpen = map[string]bool{"openai": true}
+	want = append(want[:4], "provider Codex fold=open accounts-0", "account two@example.com", "line [ACME] · Max · read just now")
+	if got := rows(); !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	// Claude closed: Codex stays as it is.
 	w.Open = false
 	for _, l := range panel(v, w) {
-		if l.Row == RowAccount || l.Row == RowLimits {
-			t.Fatalf("closed section shows %q", l.Text)
+		if l.Row == RowAccount && l.Cells[0] == "one@example.com" {
+			t.Fatal("closed Claude section shows its accounts")
 		}
 	}
 	// A provider with accounts and no row here: a heading of its own.
-	w.Open = true
 	v.Providers = v.Providers[:1]
 	found := false
 	for _, l := range panel(v, w) {
-		if strings.HasPrefix(l.Text, "Codex accounts") && l.Action == ActWebToggle {
+		if strings.HasPrefix(l.Text, "Codex accounts") && l.Action == OthersAction(0) {
 			found = true
 		}
 	}

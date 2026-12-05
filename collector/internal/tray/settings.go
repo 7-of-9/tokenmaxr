@@ -110,5 +110,6 @@ func (a Action) Stays() bool {
 	case ActSettings, ActSettingsToggle, ActTrayOnly, ActStopPublishing, ActStopPublishingNow, ActWebToggle:
 		return true
 	}
-	return false
+	_, other := a.OthersToggle()
+	return other
 }

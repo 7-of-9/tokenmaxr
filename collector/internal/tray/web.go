@@ -3,6 +3,7 @@ package tray
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // The Claude accounts section (owner direction 2026-12-04: "an expansion
@@ -82,8 +83,10 @@ type WebSection struct {
 	// Error is the last sign-in window that did not open ("" when none).
 	Error string
 	// Others are the other providers' accounts with their dashboard lines;
-	// their rows open and close with Open too.
-	Others []ProviderAccounts
+	// OthersOpen the providers whose rows are open (each opens and closes
+	// on its own, closed until clicked, so the window keeps to the screen).
+	Others     []ProviderAccounts
+	OthersOpen map[string]bool
 }
 
 // The section's texts.
@@ -203,10 +206,10 @@ func (a Action) WebSignIn() (i int, ok bool) {
 	return 0, false
 }
 
-// webFold is the section's disclosure state for its heading row.
+// webFold is the Claude section's disclosure state for its heading row.
 func webFold(w WebSection) Fold {
 	switch {
-	case len(w.Accounts) == 0 && len(w.Others) == 0:
+	case len(w.Accounts) == 0:
 		return FoldNone
 	case w.Open:
 		return FoldOpen
@@ -270,10 +273,48 @@ func FoldLabel(l PanelLine) string {
 	return l.Text
 }
 
-// OtherRows are a provider's accounts under its row while the section is
-// open: each account's name, then its lines.
+// ActOthersToggle opens or closes the accounts under another provider's
+// row: Others[i]'s row runs ActOthersToggle+i (OthersAction).
+const (
+	ActOthersToggle Action = 1600
+	othersActMax           = 50
+)
+
+// OthersAction is the action of Others[i]'s row.
+func OthersAction(i int) Action {
+	if i < 0 || i >= othersActMax {
+		return ActNone
+	}
+	return ActOthersToggle + Action(i)
+}
+
+// OthersToggle is the Others index an action opens or closes.
+func (a Action) OthersToggle() (i int, ok bool) {
+	if a >= ActOthersToggle && a < ActOthersToggle+othersActMax {
+		return int(a - ActOthersToggle), true
+	}
+	return 0, false
+}
+
+// othersFold is a provider's disclosure state and its row's action: none
+// when the fleet has no accounts of it.
+func (w WebSection) othersFold(provider string) (Fold, Action) {
+	for i, p := range w.Others {
+		if p.Provider != provider || len(p.Accounts) == 0 {
+			continue
+		}
+		if w.OthersOpen[provider] {
+			return FoldOpen, OthersAction(i)
+		}
+		return FoldClosed, OthersAction(i)
+	}
+	return FoldNone, ActNone
+}
+
+// OtherRows are a provider's accounts under its row while it is open: each
+// account's name, then its lines.
 func OtherRows(w WebSection, provider string) []PanelLine {
-	if !w.Open {
+	if !w.OthersOpen[provider] {
 		return nil
 	}
 	var out []PanelLine
@@ -292,11 +333,20 @@ func OtherRows(w WebSection, provider string) []PanelLine {
 	return out
 }
 
-// lineRows are an account's dashboard lines as rows: two each.
+// compactRunes is how long a line's two rows may be together, as text, to
+// be shown as one: an account with little to say takes one row.
+const compactRunes = 60
+
+// lineRows are an account's dashboard lines as rows: two each, one when
+// both fit in one.
 func lineRows(lines []AccountLine) []PanelLine {
 	var out []PanelLine
 	for _, ln := range lines {
-		for _, chips := range [][]Chip{ln.Top, ln.Rest} {
+		rows := [][]Chip{ln.Top, ln.Rest}
+		if all := append(slices.Clone(ln.Top), ln.Rest...); len(all) <= MaxChips && utf8.RuneCountInString(ChipText(all)) <= compactRunes {
+			rows = [][]Chip{all}
+		}
+		for _, chips := range rows {
 			if len(chips) == 0 {
 				continue
 			}
@@ -308,16 +358,3 @@ func lineRows(lines []AccountLine) []PanelLine {
 	return out
 }
 
-// hasAccounts reports whether the section lists accounts under provider's
-// row.
-func (w WebSection) hasAccounts(provider string) bool {
-	if provider == webProvider {
-		return len(w.Accounts) > 0
-	}
-	for _, p := range w.Others {
-		if p.Provider == provider && len(p.Accounts) > 0 {
-			return true
-		}
-	}
-	return false
-}

@@ -148,14 +148,13 @@ func Panel(v View) []PanelLine { return panel(v, WebSection{}) }
 // own after the providers.
 func panel(v View, web WebSection) []PanelLine {
 	fold := webFold(web)
-	provs := v.Providers
-	if fold != FoldNone {
-		provs = make([]ProviderLine, len(v.Providers))
-		copy(provs, v.Providers)
-		for i := range provs {
-			if provs[i].Provider == webProvider || web.hasAccounts(provs[i].Provider) {
-				provs[i].Name += webMark(fold)
-			}
+	// Each row that opens accounts shows its mark after its name.
+	provs := slices.Clone(v.Providers)
+	for i := range provs {
+		if provs[i].Provider == webProvider {
+			provs[i].Name += webMark(fold)
+		} else if f, _ := web.othersFold(provs[i].Provider); f != FoldNone {
+			provs[i].Name += webMark(f)
 		}
 	}
 	heading := PanelLine{Text: "● " + buildinfo.Product + " · " + v.Machine, Kind: LineOK, HiEnd: 1, Header: true}
@@ -194,8 +193,8 @@ func panel(v View, web WebSection) []PanelLine {
 				out = append(out, WebRows(web)...)
 				continue
 			}
-			if fold != FoldNone && web.hasAccounts(p.Provider) {
-				l.Action, l.Fold = ActWebToggle, fold
+			if f, act := web.othersFold(p.Provider); f != FoldNone && p.Provider != webProvider {
+				l.Action, l.Fold = act, f
 				out = append(out, l)
 				out = append(out, OtherRows(web, p.Provider)...)
 				continue
@@ -214,7 +213,8 @@ func panel(v View, web WebSection) []PanelLine {
 		if len(p.Accounts) == 0 || slices.ContainsFunc(v.Providers, func(l ProviderLine) bool { return l.Provider == p.Provider }) {
 			continue
 		}
-		out = append(out, PanelLine{Text: p.Name + " accounts" + webMark(fold), Kind: LineAction, Action: ActWebToggle, Fold: fold})
+		f, act := web.othersFold(p.Provider)
+		out = append(out, PanelLine{Text: p.Name + " accounts" + webMark(f), Kind: LineAction, Action: act, Fold: f})
 		out = append(out, OtherRows(web, p.Provider)...)
 	}
 	return out

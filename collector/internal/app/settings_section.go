@@ -111,6 +111,19 @@ func (d *Desktop) webAct(act tray.Action) bool {
 		d.Refresh()
 		return true
 	}
+	if i, ok := act.OthersToggle(); ok {
+		d.mu.Lock()
+		if i < len(d.in.Web.Others) {
+			if d.othersOpen == nil {
+				d.othersOpen = map[string]bool{}
+			}
+			p := d.in.Web.Others[i].Provider
+			d.othersOpen[p] = !d.othersOpen[p]
+		}
+		d.mu.Unlock()
+		d.Refresh()
+		return true
+	}
 	i, ok := act.WebSignIn()
 	if !ok {
 		return false
