@@ -128,12 +128,56 @@ func visitOpenWindow(ctx context.Context, profile string) (*claudeSite, error) {
 		return nil, err
 	}
 	defer ws.close()
+	if !readReader(profile).SignInAt.After(readReader(profile).AttemptAt) {
+		// Read before, and the window left open: read again where the tab
+		// is, by the page's own requests, without moving it (owner report
+		// 2026-12-05: a window left open was read once and its figures went
+		// stale; the hidden reading cannot run while the window holds the
+		// profile).
+		query := readReader(profile).UsageQuery
+		if query == "" {
+			query = claudeUsageQuery
+		}
+		site, err := readAccountPages(ctx, &cdpConn{ws: ws}, nil, query)
+		if site != nil {
+			site.query = query
+		}
+		return site, err
+	}
 	site, err := readUsagePage(ctx, &cdpConn{ws: ws}, base, false)
 	if errors.Is(err, ErrWebSignedOut) {
 		// Sent back to the sign-in: not done after all.
 		return nil, ErrWebNotYet
 	}
 	return site, err
+}
+
+// WindowDue reports whether profile p, open in a window, should be read in
+// that window at now: as soon as it is signed in after the window was
+// opened (SignInAt after AttemptAt), then on the turn a hidden reading would
+// have (hourly; ten minutes after a failure), since none can run while the
+// window holds the profile.
+func (p ClaudeProfile) WindowDue(now time.Time) bool {
+	if !p.InUse {
+		return false
+	}
+	if p.AttemptAt.IsZero() || p.SignInAt.After(p.AttemptAt) {
+		return true
+	}
+	wait := ClaudeWebEvery
+	if p.State == "error" {
+		wait = claudeWebRetry
+	}
+	return now.Sub(p.AttemptAt) >= wait
+}
+
+// windowHasPort reports whether the window open on profile answers on its
+// debugging port: one opened before collector 0.4.44 has none.
+func windowHasPort(profile string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err := openWindowTabs(ctx, profile)
+	return err == nil
 }
 
 // ReadClaudeWebWindow reads profile's usage in its open window once it is

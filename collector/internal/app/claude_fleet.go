@@ -557,11 +557,14 @@ func (d *Desktop) watchSignIns() {
 }
 
 // windowReadEvery is how often an open window that is not signed in yet is
-// looked at again; windowReadRetry how long after a reading that failed.
+// looked at again; windowReadRetry how long after a first reading that
+// failed, windowLaterRetry after a later one (read on the hourly turn while
+// the window stays open).
 const (
-	windowReadEvery = 4 * time.Second
-	windowReadRetry = 20 * time.Second
-	windowReadFor   = 45 * time.Second
+	windowReadEvery  = 4 * time.Second
+	windowReadRetry  = 20 * time.Second
+	windowLaterRetry = 10 * time.Minute
+	windowReadFor    = 45 * time.Second
 )
 
 // windowReads are the readings of open windows (owner direction
@@ -579,6 +582,9 @@ type windowReads struct {
 type windowRead struct {
 	slot int
 	err  error
+	// first: the reading just after the window was opened, which takes its
+	// tab to the usage page; later ones read where the tab is.
+	first bool
 }
 
 // start begins the reading of the first open window that is due.
@@ -588,7 +594,7 @@ func (w *windowReads) start(d *Desktop, dir string) {
 	}
 	now := time.Now()
 	for _, p := range accountusage.ClaudeProfiles(dir) {
-		if !p.InUse || !p.SignInAt.After(p.AttemptAt) || now.Before(w.next[p.Slot]) {
+		if !p.WindowDue(d.a.Now()) || now.Before(w.next[p.Slot]) {
 			continue
 		}
 		w.running, w.next[p.Slot] = true, now.Add(windowReadEvery)
@@ -596,7 +602,7 @@ func (w *windowReads) start(d *Desktop, dir string) {
 			ctx, cancel := context.WithTimeout(d.ctx, windowReadFor)
 			defer cancel()
 			_, err := accountusage.ReadClaudeWebWindow(ctx, p.Dir, paths.ClaudeSite(d.a.Home), d.a.Now())
-			w.done <- windowRead{p.Slot, err}
+			w.done <- windowRead{slot: p.Slot, err: err, first: p.SignInAt.After(p.AttemptAt) || p.AttemptAt.IsZero()}
 		}(p)
 		return
 	}
@@ -612,6 +618,9 @@ func (w *windowReads) finished(d *Desktop, r windowRead) {
 		return
 	case r.err != nil:
 		w.next[r.slot] = time.Now().Add(windowReadRetry)
+		if !r.first {
+			w.next[r.slot] = time.Now().Add(windowLaterRetry)
+		}
 		if msg := r.err.Error(); msg != w.failed[r.slot] {
 			w.failed[r.slot] = msg
 			d.a.Log.Printf("claude-web: #%d could not be read in its open window: %s", r.slot, msg)
@@ -619,7 +628,11 @@ func (w *windowReads) finished(d *Desktop, r windowRead) {
 		return
 	}
 	delete(w.failed, r.slot)
-	d.a.Log.Printf("claude-web: #%d read in its open window, which stays open on the usage page", r.slot)
+	if r.first {
+		d.a.Log.Printf("claude-web: #%d read in its open window, which stays open on the usage page", r.slot)
+	} else {
+		d.a.Log.Printf("claude-web: #%d read again in its open window", r.slot)
+	}
 	d.limits.due()
 	d.requestTick(tickPlain)
 	d.load(nil)

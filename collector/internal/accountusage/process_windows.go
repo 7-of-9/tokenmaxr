@@ -102,3 +102,84 @@ func bindToCollector(p *os.Process) (release func()) {
 	}
 	return func() { windows.CloseHandle(job) }
 }
+
+var procPostMessageW = windows.NewLazySystemDLL("user32.dll").NewProc("PostMessageW")
+
+// closeBrowserWindows asks the browser holding profile to close its windows,
+// as their close boxes would (WM_CLOSE to each of its top-level windows), so
+// it ends as it ends for the owner. It reports whether it found any; the
+// caller waits for the profile to be let go.
+func closeBrowserWindows(profile string) bool {
+	pids := browsersOn(profile)
+	if len(pids) == 0 {
+		return false
+	}
+	var found []windows.HWND
+	cb := syscall.NewCallback(func(h windows.HWND, _ uintptr) uintptr {
+		var pid uint32
+		if _, err := windows.GetWindowThreadProcessId(h, &pid); err == nil && pids[pid] && windows.IsWindowVisible(h) {
+			found = append(found, h)
+		}
+		return 1
+	})
+	windows.EnumWindows(cb, nil)
+	const wmClose = 0x0010
+	for _, h := range found {
+		procPostMessageW.Call(uintptr(h), wmClose, 0, 0)
+	}
+	return len(found) > 0
+}
+
+// browsersOn is the browser processes started on profile (its main process,
+// not its helpers: no --type switch), by their command lines.
+func browsersOn(profile string) map[uint32]bool {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(snap)
+	out := map[uint32]bool{}
+	e := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	for err := windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
+		if browserOn(commandLine(e.ProcessID), profile) {
+			out[e.ProcessID] = true
+		}
+	}
+	return out
+}
+
+// browserOn reports whether command line cmd starts a browser's main
+// process on profile: its --user-data-dir is that folder (not one whose name
+// starts with it, as claude-2 with claude) and it has no --type switch.
+func browserOn(cmd, profile string) bool {
+	cmd = strings.ToLower(cmd)
+	want := strings.ToLower("--user-data-dir=" + filepath.Clean(profile))
+	i := strings.Index(cmd, want)
+	if i < 0 || strings.Contains(cmd, "--type=") {
+		return false
+	}
+	rest := cmd[i+len(want):]
+	return rest == "" || rest[0] == '"' || rest[0] == ' '
+}
+
+// commandLine is process pid's command line ("" when it cannot be read).
+func commandLine(pid uint32) string {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	buf := make([]byte, 8192)
+	for range 2 {
+		var n uint32
+		err := windows.NtQueryInformationProcess(h, windows.ProcessCommandLineInformation, unsafe.Pointer(&buf[0]), uint32(len(buf)), &n)
+		if err == nil {
+			return (*windows.NTUnicodeString)(unsafe.Pointer(&buf[0])).String()
+		}
+		if err != windows.STATUS_INFO_LENGTH_MISMATCH || n == 0 || n > 1<<20 {
+			return ""
+		}
+		buf = make([]byte, n)
+	}
+	return ""
+}

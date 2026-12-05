@@ -59,3 +59,13 @@ func endProcess(pid int) {
 
 // bindToCollector binds nothing here: freeProfile ends a browser left over.
 func bindToCollector(*os.Process) func() { return func() {} }
+
+// closeBrowserWindows asks the browser holding profile to quit (SIGTERM, as
+// the system does at log-out). It reports whether one was running.
+func closeBrowserWindows(profile string) bool {
+	pid := lockHolder(profile)
+	if pid == 0 {
+		return false
+	}
+	return syscall.Kill(pid, syscall.SIGTERM) == nil
+}

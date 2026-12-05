@@ -61,6 +61,9 @@ type ClaudeReader struct {
 	// SignInAt is when a sign-in window was last opened: the profile is
 	// read as soon as that window is closed.
 	SignInAt time.Time `json:"signInAt,omitzero"`
+	// UsageQuery is the query the usage page put on its usage request at
+	// the last reading, for a reading in an open tab, which asks itself.
+	UsageQuery string `json:"usageQuery,omitempty"`
 	// For is the dashboard line the last sign-in window was opened from
 	// (its button names it): until this profile reads that account and
 	// organisation, the machine reports how the sign-in stands on that line
@@ -408,7 +411,11 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 	} else if gone := missing(prev.Orgs, orgs); len(gone) > 0 {
 		markReadings(outDir, site.account, gone, ReaderRemoved, at)
 	}
-	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at, For: prev.For}
+	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at, For: prev.For,
+		UsageQuery: prev.UsageQuery}
+	if site.query != "" {
+		r.UsageQuery = site.query
+	}
 	writeReader(profile, r)
 	return out, nil
 }

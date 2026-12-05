@@ -258,8 +258,18 @@ func claudeWebWindow(profile string, passkeys bool, page func(passkeyNote) (stri
 	free, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	freeProfile(free, profile)
 	cancel()
-	// The owner's own window, if one is open: it keeps its switches.
+	// The owner's own window, if one is open: it keeps its switches. One
+	// opened before collector 0.4.44 has no debugging port, so the app could
+	// not read it while it stays open (owner report 2026-12-05: on another machine an
+	// account went unread for seven hours behind such a window): it is
+	// closed as its close box would close it, and opened again with one.
 	open := profileInUse(profile)
+	if open && !windowHasPort(profile) && closeBrowserWindows(profile) {
+		for i := 0; i < 80 && profileInUse(profile); i++ {
+			time.Sleep(125 * time.Millisecond)
+		}
+		open = profileInUse(profile)
+	}
 	hide, note := passkeyPlan(passkeys, phonePasskeys(), open, open && windowHidesPasskeys(profile))
 	addr, err := page(note)
 	if err != nil {
@@ -368,7 +378,12 @@ func ClaudeWebResets(body []byte, now time.Time) (resets []ClaudeReset, ok bool)
 		return nil, false
 	}
 	if block == nil {
-		return []ClaudeReset{}, true
+		// Not asked for: the usage page makes a second request (?via=plan,
+		// 2026-12-05) whose answer has the block as null while the reset
+		// list is full (owner report 2026-12-05: an account with 1 weekly
+		// and 2 full resets showed "no resets" for hours). None held is an
+		// empty grants list, never null.
+		return nil, false
 	}
 	if block.IneligibleReason != nil && *block.IneligibleReason == "unavailable" {
 		return nil, false
@@ -506,7 +521,15 @@ func accountIn(v any) (uuid, email string) {
 type claudeSite struct {
 	account, email string
 	pages          []claudeOrgPage
+	// query is what the usage page put on its usage request
+	// ("cedar_ember=1&skip_spend=1"), for a later reading that asks itself.
+	query string
 }
+
+// claudeUsageQuery asks the usage request for the reset list, as the usage
+// page did on 2026-12-05: without it the answer's cedar_ember is null. A
+// reading that has seen the page's own query uses that instead.
+const claudeUsageQuery = "cedar_ember=1&skip_spend=1"
 
 type claudeOrgPage struct {
 	org  string
@@ -613,8 +636,12 @@ func visitClaudeSite(ctx context.Context, profile string) (*claudeSite, error) {
 // other organisations. hidden: the page is the hidden reading's, in a window
 // never shown (it is told it has the focus); else the owner's own window.
 func readUsagePage(ctx context.Context, conn *cdpConn, base *url.URL, hidden bool) (*claudeSite, error) {
-	var usageRequest, org, usageURL string
-	finished, signedOut := false, false
+	// The page's usage answers, in the order they finished: the page makes
+	// more than one (?cedar_ember=1&skip_spend=1, ?via=plan), and only one
+	// carries the reset list.
+	type usageAnswer struct{ id, org, url string }
+	var seen, done []usageAnswer
+	signedOut := false
 	leftSite := func(raw string) {
 		u, err := url.Parse(raw)
 		if err != nil || u.Host != base.Host {
@@ -634,22 +661,27 @@ func readUsagePage(ctx context.Context, conn *cdpConn, base *url.URL, hidden boo
 					Status int    `json:"status"`
 				} `json:"response"`
 			}
-			if json.Unmarshal(params, &p) != nil || usageRequest != "" || p.Response.Status != http.StatusOK {
+			if json.Unmarshal(params, &p) != nil || p.Response.Status != http.StatusOK {
 				return
 			}
 			u, err := url.Parse(p.Response.URL)
 			if err != nil || u.Host != base.Host {
 				return
 			}
-			if m := claudeWebUsagePath.FindStringSubmatch(u.Path); m != nil {
-				usageRequest, org, usageURL = p.RequestID, m[1], p.Response.URL
+			if m := claudeWebUsagePath.FindStringSubmatch(u.Path); m != nil && len(seen) < 8 {
+				seen = append(seen, usageAnswer{p.RequestID, m[1], p.Response.URL})
 			}
 		case "Network.loadingFinished":
 			var p struct {
 				RequestID string `json:"requestId"`
 			}
-			if json.Unmarshal(params, &p) == nil && usageRequest != "" && p.RequestID == usageRequest {
-				finished = true
+			if json.Unmarshal(params, &p) != nil {
+				return
+			}
+			for _, a := range seen {
+				if a.id == p.RequestID {
+					done = append(done, a)
+				}
 			}
 		case "Page.frameNavigated":
 			var p struct {
@@ -682,36 +714,68 @@ func readUsagePage(ctx context.Context, conn *cdpConn, base *url.URL, hidden boo
 	if _, err := conn.call(ctx, "Page.navigate", map[string]string{"url": claudeWebBase + "/settings/usage"}); err != nil {
 		return nil, err
 	}
-	if err := conn.wait(ctx, func() bool { return finished || signedOut }); err != nil {
-		if signedOut {
+	bodyOf := func(id string) []byte {
+		raw, err := conn.call(ctx, "Network.getResponseBody", map[string]string{"requestId": id})
+		if err != nil {
+			return nil
+		}
+		var got struct {
+			Body   string `json:"body"`
+			Base64 bool   `json:"base64Encoded"`
+		}
+		if json.Unmarshal(raw, &got) != nil {
+			return nil
+		}
+		if !got.Base64 {
+			return []byte(got.Body)
+		}
+		b, _ := base64.StdEncoding.DecodeString(got.Body)
+		return b
+	}
+	// Each answer as it finishes, until one holds the reset list.
+	tried := 0
+	for {
+		if err := conn.wait(ctx, func() bool { return len(done) > tried || signedOut }); err != nil {
+			if signedOut {
+				return nil, ErrWebSignedOut
+			}
+			if tried > 0 {
+				return nil, errors.New("the Claude usage answer carried no reset list")
+			}
+			return nil, errors.New("the Claude usage page did not load its usage in time" + whereStuck(conn))
+		}
+		if signedOut && len(done) == tried {
 			return nil, ErrWebSignedOut
 		}
-		return nil, errors.New("the Claude usage page did not load its usage in time" + whereStuck(conn))
-	}
-	if signedOut && !finished {
-		return nil, ErrWebSignedOut
-	}
-	raw, err := conn.call(ctx, "Network.getResponseBody", map[string]string{"requestId": usageRequest})
-	if err != nil {
-		return nil, err
-	}
-	var got struct {
-		Body   string `json:"body"`
-		Base64 bool   `json:"base64Encoded"`
-	}
-	if json.Unmarshal(raw, &got) != nil {
-		return nil, errors.New("the Claude usage answer could not be read")
-	}
-	body := []byte(got.Body)
-	if got.Base64 {
-		if body, err = base64.StdEncoding.DecodeString(got.Body); err != nil {
-			return nil, errors.New("the Claude usage answer could not be read")
+		for tried < len(done) {
+			a := done[tried]
+			tried++
+			body := bodyOf(a.id)
+			if _, ok := ClaudeWebResets(body, time.Now()); !ok {
+				continue
+			}
+			query := ""
+			if u, err := url.Parse(a.url); err == nil {
+				query = u.RawQuery
+			}
+			site, err := readAccountPages(ctx, conn, []claudeOrgPage{{org: a.org, body: body}}, query)
+			if site != nil {
+				site.query = query
+			}
+			return site, err
 		}
 	}
-	if _, ok := ClaudeWebResets(body, time.Now()); !ok {
-		return nil, errors.New("the Claude usage answer carried no reset list")
-	}
-	evaluate := func(expression string) (string, error) {
+}
+
+// readAccountPages asks the page on conn, as the page itself would, whose
+// account it is, then the usage of each of the account's organisations
+// not in pages (the request the usage page makes when the organisation is
+// switched; one with no Claude plan, such as an API organisation, answers
+// without a reset list and is left out) and each one's monthly API credit
+// (the billing page's own request; a failure leaves the credit out, not the
+// reading). query goes on the usage requests, as the page sent its own.
+func readAccountPages(ctx context.Context, conn *cdpConn, pages []claudeOrgPage, query string) (*claudeSite, error) {
+	return accountPages(func(expression string) (string, error) {
 		raw, err := conn.call(ctx, "Runtime.evaluate", map[string]any{"expression": expression, "awaitPromise": true, "returnByValue": true})
 		if err != nil {
 			return "", err
@@ -725,13 +789,16 @@ func readUsagePage(ctx context.Context, conn *cdpConn, base *url.URL, hidden boo
 			return "", errors.New("the browser sent an unreadable answer")
 		}
 		return evaluated.Result.Value, nil
-	}
+	}, pages, query)
+}
+
+// accountPages is readAccountPages with evaluate running an expression in
+// the page and giving back its value.
+func accountPages(evaluate func(string) (string, error), pages []claudeOrgPage, query string) (*claudeSite, error) {
 	fetch := func(path string) string {
 		b, _ := json.Marshal(path)
 		return `fetch(` + string(b) + `, {credentials: 'include', headers: {accept: 'application/json'}}).then(r => r.ok ? r.text() : '').catch(() => '')`
 	}
-	// Whose page it is: the website's own account record, asked for by
-	// the page itself.
 	value, err := evaluate(fetch("/api/account"))
 	if err != nil {
 		return nil, err
@@ -744,20 +811,20 @@ func readUsagePage(ctx context.Context, conn *cdpConn, base *url.URL, hidden boo
 	if account == "" {
 		return nil, errors.New("the Claude website did not say whose usage this is")
 	}
-	site := &claudeSite{account: account, email: email, pages: []claudeOrgPage{{org: org, body: body}}}
-	// The account's other organisations: the same request the page makes
-	// when the organisation is switched. One that has no Claude plan (an
-	// API organisation) answers without a reset list and is left out.
-	u, err := url.Parse(usageURL)
-	if err != nil {
-		return site, nil
+	site := &claudeSite{account: account, email: email, pages: pages}
+	have := map[string]bool{}
+	for _, p := range pages {
+		have[p.org] = true
 	}
 	for _, other := range orgsIn(record) {
-		if other == org || len(site.pages) >= maxClaudeOrgs {
+		if have[other] || len(site.pages) >= maxClaudeOrgs {
 			continue
 		}
-		u.Path = "/api/organizations/" + other + "/usage"
-		value, err := evaluate(fetch(u.RequestURI()))
+		path := "/api/organizations/" + other + "/usage"
+		if query != "" {
+			path += "?" + query
+		}
+		value, err := evaluate(fetch(path))
 		if err != nil {
 			break
 		}
@@ -765,8 +832,9 @@ func readUsagePage(ctx context.Context, conn *cdpConn, base *url.URL, hidden boo
 			site.pages = append(site.pages, claudeOrgPage{org: other, body: []byte(value)})
 		}
 	}
-	// Each organisation's monthly API credit: the billing page's own
-	// request. A failure leaves the credit out, not the reading.
+	if len(site.pages) == 0 {
+		return nil, errors.New("the Claude usage answer carried no reset list")
+	}
 	for i := range site.pages {
 		q := url.Values{"organization_uuid": {site.pages[i].org}, "include_candidates": {"false"}}
 		if value, err := evaluate(fetch(claudeCreditPath + "?" + q.Encode())); err == nil && value != "" {

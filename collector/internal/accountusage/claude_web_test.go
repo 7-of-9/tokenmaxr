@@ -40,14 +40,15 @@ func TestClaudeWebResets(t *testing.T) {
 		"no block":    `{"seven_day":{}}`,
 		"unavailable": `{"cedar_ember":{"eligible":false,"ineligible_reason":"unavailable","grants":[]}}`,
 		"not json":    `<html>`,
+		// Not asked for (?via=plan, or no cedar_ember query): not "none".
+		"null block": `{"cedar_ember":null}`,
 	} {
 		if _, ok := ClaudeWebResets([]byte(body), now); ok {
 			t.Fatalf("%s was taken as a reading", name)
 		}
 	}
 	for name, body := range map[string]string{
-		"null block": `{"cedar_ember":null}`,
-		"no grants":  `{"cedar_ember":{"eligible":false,"ineligible_reason":"no_grant","grants":[]}}`,
+		"no grants": `{"cedar_ember":{"eligible":false,"ineligible_reason":"no_grant","grants":[]}}`,
 	} {
 		if got, ok := ClaudeWebResets([]byte(body), now); !ok || len(got) != 0 {
 			t.Fatalf("%s: %v %+v", name, ok, got)

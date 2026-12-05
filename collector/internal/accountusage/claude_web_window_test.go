@@ -2,6 +2,7 @@ package accountusage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -122,6 +123,85 @@ func TestClaudeWebCredit(t *testing.T) {
 	} {
 		if c := ClaudeWebCredit([]byte(body)); c != nil {
 			t.Errorf("%s: %+v, want none", body, c)
+		}
+	}
+}
+
+// A reading in an open tab asks, as the page would, whose account it is,
+// each organisation's usage (those with a reset list kept) and each one's
+// monthly credit; organisations already read are not asked again.
+func TestAccountPages(t *testing.T) {
+	const orgA, orgB = "0a0a0a0a-0000-4000-8000-00000000000a", "0b0b0b0b-0000-4000-8000-00000000000b"
+	answers := map[string]string{
+		"/api/account": `{"account":{"uuid":"acct-1","email_address":"person@example.com"},"memberships":[{"organization":{"uuid":"` + orgA + `"}},{"organization":{"uuid":"` + orgB + `"}}]}`,
+		"/api/organizations/" + orgA + "/usage": webFixture,
+		"/api/organizations/" + orgB + "/usage": `{"five_hour":null}`,
+		claudeCreditPath + "?include_candidates=false&organization_uuid=" + orgA: `{"status":"linked","monthly_credit_usd":"200.00"}`,
+	}
+	var asked []string
+	evaluate := func(expression string) (string, error) {
+		var path string
+		if err := json.NewDecoder(strings.NewReader(strings.TrimPrefix(expression, "fetch("))).Decode(&path); err != nil {
+			t.Fatalf("not a fetch: %s", expression)
+		}
+		asked = append(asked, path)
+		return answers[path], nil
+	}
+	site, err := accountPages(evaluate, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if site.account != "acct-1" || site.email != "person@example.com" || len(site.pages) != 1 || site.pages[0].org != orgA ||
+		ClaudeWebCredit(site.pages[0].credit) == nil || ClaudeWebCredit(site.pages[0].credit).Monthly != 20000 {
+		t.Fatalf("site %+v", site)
+	}
+	if len(asked) != 4 {
+		t.Fatalf("asked %q", asked)
+	}
+
+	// The usage page's own organisation is not asked again; the page's
+	// query goes on the others.
+	asked = nil
+	answers["/api/organizations/"+orgB+"/usage?x=1"] = webFixture
+	site, err = accountPages(evaluate, []claudeOrgPage{{org: orgA, body: []byte(webFixture)}}, "x=1")
+	if err != nil || len(site.pages) != 2 || site.pages[1].org != orgB {
+		t.Fatalf("site %+v, %v", site, err)
+	}
+	for _, p := range asked {
+		if p == "/api/organizations/"+orgA+"/usage" {
+			t.Fatalf("asked again for the page's own organisation: %q", asked)
+		}
+	}
+
+	// Signed out (no account record), or no organisation with a list: no
+	// reading.
+	if _, err := accountPages(func(string) (string, error) { return "", nil }, nil, ""); err == nil {
+		t.Fatal("a reading without an account")
+	}
+	delete(answers, "/api/organizations/"+orgA+"/usage")
+	if _, err := accountPages(evaluate, nil, ""); err == nil {
+		t.Fatal("a reading without a reset list")
+	}
+}
+
+// An open window is read once it is signed in after it was opened, then on
+// the hidden reading's turn.
+func TestWindowDue(t *testing.T) {
+	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name string
+		p    ClaudeProfile
+		want bool
+	}{
+		{"closed", ClaudeProfile{ClaudeReader: ClaudeReader{SignInAt: now, AttemptAt: now.Add(-time.Hour)}}, false},
+		{"just opened", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{SignInAt: now.Add(-time.Minute), AttemptAt: now.Add(-2 * time.Hour)}}, true},
+		{"never read", ClaudeProfile{InUse: true}, true},
+		{"read 20 minutes ago", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{State: ReaderOK, SignInAt: now.Add(-time.Hour), AttemptAt: now.Add(-20 * time.Minute)}}, false},
+		{"read an hour ago", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{State: ReaderOK, SignInAt: now.Add(-2 * time.Hour), AttemptAt: now.Add(-time.Hour)}}, true},
+		{"failed 11 minutes ago", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{State: "error", SignInAt: now.Add(-2 * time.Hour), AttemptAt: now.Add(-11 * time.Minute)}}, true},
+	} {
+		if got := c.p.WindowDue(now); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
 }
