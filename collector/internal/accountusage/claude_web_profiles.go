@@ -233,16 +233,32 @@ func OpenClaudeUsage(browserDir, acct string, hashOf func(accountUUID string) st
 		if p.AccountUUID == "" || hashOf(p.AccountUUID) != acct {
 			continue
 		}
-		if err := ClaudeWebUsage(p.Dir, false); err != nil {
-			return ClaudeProfile{}, err
-		}
-		r := readReader(p.Dir)
-		r.SignInAt = now.UTC().Truncate(time.Second)
-		writeReader(p.Dir, r)
-		p.ClaudeReader, p.InUse = r, true
-		return p, nil
+		return openUsage(p, now)
 	}
 	return ClaudeProfile{}, errors.New("no profile here reads that account")
+}
+
+// OpenClaudeUsageSlot is OpenClaudeUsage for profile number slot (the
+// claude-web usage command).
+func OpenClaudeUsageSlot(browserDir string, slot int, now time.Time) (ClaudeProfile, error) {
+	p, err := ClaudeProfileFor(browserDir, slot)
+	if err != nil {
+		return ClaudeProfile{}, err
+	}
+	return openUsage(p, now)
+}
+
+// openUsage opens p's usage window and records it as a window opened, so
+// the app reads it while it is open.
+func openUsage(p ClaudeProfile, now time.Time) (ClaudeProfile, error) {
+	if err := ClaudeWebUsage(p.Dir, false); err != nil {
+		return ClaudeProfile{}, err
+	}
+	r := readReader(p.Dir)
+	r.SignInAt = now.UTC().Truncate(time.Second)
+	writeReader(p.Dir, r)
+	p.ClaudeReader, p.InUse = r, true
+	return p, nil
 }
 
 // SignInClaudeProfile opens profile number slot's sign-in window again (a
@@ -330,14 +346,24 @@ func markReadings(outDir, account string, orgs []string, state string, at time.T
 // RefreshClaudeWeb reads one profile now: every organisation of its account
 // to a file in outDir, and the outcome to the profile's own record.
 func RefreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time) ([]ClaudeWebReading, error) {
+	return refreshClaudeWeb(ctx, profile, outDir, now, visitClaudeSite, true)
+}
+
+// refreshClaudeWeb is a reading by visit; failures (other than "nothing was
+// tried") are recorded on the profile only when record.
+func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time,
+	visit func(context.Context, string) (*claudeSite, error), record bool) ([]ClaudeWebReading, error) {
 	prev := readReader(profile)
-	site, err := visitClaudeSite(ctx, profile)
+	site, err := visit(ctx, profile)
 	at := now.UTC().Truncate(time.Second)
 	r := prev
 	r.AttemptAt = at
 	switch {
-	case errors.Is(err, ErrNoWebSignIn), errors.Is(err, ErrNoBrowser), errors.Is(err, ErrWebWindowOpen), errors.Is(err, ErrWebBusy):
+	case errors.Is(err, ErrNoWebSignIn), errors.Is(err, ErrNoBrowser), errors.Is(err, ErrWebWindowOpen), errors.Is(err, ErrWebBusy),
+		errors.Is(err, ErrWebNotYet):
 		return nil, err // nothing was tried
+	case err != nil && !record:
+		return nil, err
 	case errors.Is(err, ErrWebSignedOut):
 		r.State, r.Error = ReaderSignedOut, ""
 		writeReader(profile, r)

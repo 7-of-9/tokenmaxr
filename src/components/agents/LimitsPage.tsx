@@ -50,6 +50,14 @@ function useTracking(accounts: Account[], mock: boolean, prefs: SitePrefs) {
     } catch { setSaveFailed(true) }
   }, [key, stored, prefs])
   useEffect(() => prefs.subscribe(key, value => setStored({ key, choices: parseTracking(value) })), [key, prefs])
+  // The server keeps the same choices for the desktop app (a second after the last change; a failure is retried
+  // with the next change or visit).
+  const saveTracking = useUsageSource().saveTracking
+  useEffect(() => {
+    if (mock || stored.key !== key || !saveTracking || Object.keys(stored.choices).length === 0) return
+    const timer = window.setTimeout(() => { saveTracking(stored.choices).catch(() => undefined) }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [key, stored, mock, saveTracking])
   const setTracked = (account: Account, tracked: boolean) => setStored(previous => ({
     key,
     choices: { ...(previous.key === key ? previous.choices : readTracking(prefs, key)), [accountTrackingKey(account)]: tracked },

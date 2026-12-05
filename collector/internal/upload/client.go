@@ -294,15 +294,20 @@ func (c *Client) DeleteFleetGitHub(ctx context.Context) error {
 	return err
 }
 
+// FleetLimits is GET /api/fleet/limits's answer: every account's plan
+// windows, its email and payer, as the dashboard reads them, and which
+// accounts the page tracks (dash.Tracked; the rest are in its Other list).
+type FleetLimits struct {
+	Items    []dash.Row      `json:"items"`
+	Tracking map[string]bool `json:"tracking"`
+}
+
 // GetFleetLimits returns the owner's limits page's rows (SPEC "GET
-// /api/fleet/limits"): every account's plan windows, its email and payer, as
-// the dashboard reads them, for the desktop app to show the same lines.
-func (c *Client) GetFleetLimits(ctx context.Context) ([]dash.Row, error) {
-	var out struct {
-		Items []dash.Row `json:"items"`
-	}
+// /api/fleet/limits"), for the desktop app to show what the page shows.
+func (c *Client) GetFleetLimits(ctx context.Context) (FleetLimits, error) {
+	var out FleetLimits
 	if err := c.do(ctx, http.MethodGet, "/api/fleet/limits", nil, &out); err != nil {
-		return nil, err
+		return FleetLimits{}, err
 	}
-	return out.Items, nil
+	return out, nil
 }

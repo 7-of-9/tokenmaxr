@@ -3,7 +3,7 @@
 // (pages/dashboard/githubSource.ts). Both produce the same UsageResponse and limit rows, so the pages never know
 // which one they are showing.
 import { createContext, useContext } from 'react'
-import { LimitsDenied, type AccountActivity, type LimitRow } from './limits'
+import { LimitsDenied, type AccountActivity, type AccountTracking, type LimitRow } from './limits'
 import { readPromptCounts, type PromptCountsResponse } from './promptCounts'
 import type { UsageResponse } from './types'
 import { readUsageResponse, type UsageTransfer } from './usageResponse'
@@ -44,6 +44,11 @@ export interface UsageSource {
   fetchLimitProjects?(meterId: string, signal: AbortSignal): Promise<ProjectUsageSet>
   /** Owner-only: how hard each account is working right now (GET /api/limits/activity); absent: not shown. */
   fetchActivity?(signal: AbortSignal): Promise<AccountActivity[]>
+  /**
+   * Owner-only: keeps which accounts are tracked (the rest are in Other) on the server too (PUT /api/tracking), so
+   * the desktop app groups its accounts the same way (owner direction 2026-12-05); absent: kept in the browser only.
+   */
+  saveTracking?(choices: AccountTracking): Promise<void>
 }
 
 /** The owner's public tokenmaxr dashboard on GitHub Pages: the same usage, published by the same collectors. */
@@ -92,6 +97,14 @@ export function apiSource(origin: string): UsageSource {
       if (!response.ok) throw new Error(`The limits API answered ${response.status}.`)
       const body = (await response.json()) as { items?: LimitRow[] }
       return Array.isArray(body.items) ? body.items : []
+    },
+    async saveTracking(choices) {
+      const response = await fetch('/api/tracking', {
+        method: 'PUT', cache: 'no-store',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ choices }),
+      })
+      if (!response.ok) throw new Error(`The tracking API answered ${response.status}.`)
     },
     async fetchActivity(signal) {
       const response = await fetch('/api/limits/activity', { headers: { Accept: 'application/json' }, cache: 'no-store', signal })

@@ -467,7 +467,9 @@ func resetReaders(rows []Row, now time.Time) []Reader {
 	var out []Reader
 	for _, machine := range machines {
 		r := byMachine[machine]
-		if r.Status == "removed" {
+		if r.Status == "removed" || r.Status == ReaderNotSignedIn {
+			// Not read there (limits.ts: a window closed before the sign-in
+			// was done says nothing).
 			continue
 		}
 		at := timeOrZero(r.ObservedAt)

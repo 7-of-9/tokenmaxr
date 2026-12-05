@@ -70,7 +70,7 @@ const signInHTML = `<!DOCTYPE html>
   <div class="tag">tokenmaxr · Claude sign-in #{{SLOT}}</div>
   <h1>Sign in to Claude as {{WHO}}</h1>
   <a class="go" href="{{LOGIN}}" target="_blank" rel="noreferrer">Open the Claude sign-in page</a>
-  <div class="then"><p><strong>Then close this whole window</strong>, with all its tabs, once claude.ai shows your chats. The collector reads the account only after this window is closed, within a minute; until then the dashboard says the sign-in window is open.</p></div>
+  <div class="then"><p><strong>Then leave it to the collector.</strong> Once claude.ai shows your chats, this window goes to the account's usage page by itself and the collector reads it there, within a few seconds. Close the window whenever you like.</p></div>
   <h2>This window has no saved passwords</h2>
   <p>It is a Chrome profile of the collector's own, kept apart from your everyday Chrome, which no program may read out of sight. Two ways in without a saved password:</p>
   <ol>

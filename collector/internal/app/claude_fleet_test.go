@@ -39,12 +39,59 @@ func fleetRow(acct, email, window, scope, detail, status string, at time.Time) g
 		Detail: detail, Status: status, ObservedAt: at.UTC().Format("2006-01-02T15:04:05.000Z")}
 }
 
+// says lists each account with its state in words that tell the states
+// apart (stateWords): the row itself says only "signed in ..." or "sign in
+// here" (tray.WebAccount.Says), but the states under it are still worked out
+// and tested here.
 func says(ws []webAccount) []string {
 	out := make([]string, len(ws))
 	for i, w := range ws {
-		out[i] = w.Name + ": " + w.Says()
+		out[i] = w.Name + ": " + stateWords(w.WebAccount)
 	}
 	return out
+}
+
+// stateWords is an account's state as rows said it up to collector 0.4.43.
+func stateWords(a tray.WebAccount) string {
+	here, others := false, []string(nil)
+	for _, w := range a.Where {
+		if w == tray.WebHere {
+			here = true
+		} else {
+			others = append(others, w)
+		}
+	}
+	on := strings.Join(others, ", ")
+	where := func(verb string) string {
+		switch {
+		case here && on != "":
+			return verb + " here and on " + on
+		case on != "":
+			return verb + " on " + on
+		}
+		return verb + " here"
+	}
+	switch a.State {
+	case tray.WebSignedIn:
+		return where("signed in")
+	case tray.WebSignedOut:
+		if here && on == "" {
+			return "signed out here · sign in again"
+		}
+		return where("signed out") + " · sign in here"
+	case tray.WebOpening:
+		if on == "" {
+			return "waiting for the sign-in"
+		}
+		return where("sign-in window open")
+	case tray.WebReading:
+		return where("being read")
+	case tray.WebTrouble:
+		if a.Why != "" {
+			return where(a.Why)
+		}
+	}
+	return "sign in here"
 }
 
 // Every Claude account any machine reports is listed once, with where its
@@ -84,7 +131,7 @@ func TestWebAccountsAcrossTheFleet(t *testing.T) {
 	labels := map[string]string{"a_6": "six@example.com · Six Org"}
 	got := webAccounts(owners, profiles, labels, "HERE-PC", now)
 	want := []string{
-		"five@example.com: close the window when signed in",
+		"five@example.com: waiting for the sign-in",
 		"four@example.com: sign in here",
 		"one@example.com: signed in on MINI, TOWER",
 		"seven@example.com: signed out here · sign in again",
@@ -222,7 +269,7 @@ func TestWebAccountsSignInsUnderWay(t *testing.T) {
 		"four@example.com: signed in on MINI",
 		"nine@example.com: signed in here",
 		"one@example.com: sign-in window open on MINI",
-		"seven@example.com: not signed in here",
+		"seven@example.com: sign in here",
 		"six@example.com: other account signed in here",
 		"three@example.com: being read on MINI",
 		"two@example.com: blocked by claude.ai on MINI, TOWER",
@@ -279,7 +326,7 @@ func TestWebAccountsBeingReadHere(t *testing.T) {
 		fleetRow("a_2", "two@example.com", "week", "", "", "ok", now),
 	}}}
 	got := webAccounts(owners, profiles, nil, "HERE-PC", now)
-	want := []string{"one@example.com: being read here", "two@example.com: close the window when signed in"}
+	want := []string{"one@example.com: being read here", "two@example.com: waiting for the sign-in"}
 	if !slices.Equal(says(got), want) {
 		t.Fatalf("got %q, want %q", says(got), want)
 	}

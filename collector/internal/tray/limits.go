@@ -41,9 +41,11 @@ type Chip struct {
 }
 
 // AccountSummary is an account's payer, API credit and resets; an empty
-// chip says nothing is known.
+// chip says nothing is known. Other: the page does not track it (its Other
+// list), and it is listed under the tracked ones.
 type AccountSummary struct {
 	Payer, API, Resets Chip
+	Other              bool
 }
 
 // The summary's places in a row's Chips.

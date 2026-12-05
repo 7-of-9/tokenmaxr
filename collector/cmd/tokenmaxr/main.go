@@ -79,9 +79,10 @@ commands:
                       the same, for that account: the window says which
                       account to sign in as (what the dashboard's sign-in
                       button does, through a tokenmaxr: link)
-  claude-web list | login [N] | read [N] | remove N
-                      show the sign-ins here, sign #N in again, read now,
-                      or remove #N and its browser profile
+  claude-web list | login [N] | usage N | read [N] | remove N
+                      show the sign-ins here, sign #N in again, open #N's
+                      usage page, read now, or remove #N and its browser
+                      profile
   claude-web add --passkeys [EMAIL] | login --passkeys [N]
                       the same window, offering passkeys. On a Windows
                       machine with no working Bluetooth the window leaves
@@ -177,8 +178,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case cmd == "github" && sub != "login" && sub != "logout" && sub != "status":
 		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" github login [--label NAME] | status | logout")
 		return 2
-	case cmd == "claude-web" && !slices.Contains([]string{"add", "login", "list", "status", "read", "remove"}, sub):
-		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" claude-web add [--passkeys] [EMAIL] | list | login [--passkeys] [N] | read [N] | remove N")
+	case cmd == "claude-web" && !slices.Contains([]string{"add", "login", "list", "status", "read", "remove", "usage"}, sub):
+		fmt.Fprintln(stderr, "usage: "+buildinfo.Product+" claude-web add [--passkeys] [EMAIL] | list | login [--passkeys] [N] | usage N | read [N] | remove N")
 		return 2
 	case cmd == "claude-web" && *passkeys && sub != "add" && sub != "login":
 		fmt.Fprintln(stderr, "--passkeys only goes with claude-web add and claude-web login")

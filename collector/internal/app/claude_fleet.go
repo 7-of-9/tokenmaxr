@@ -347,7 +347,9 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 		for _, m := range slices.Sorted(maps.Keys(a.readers)) {
 			r := a.readers[m]
 			switch r.state {
-			case accountusage.ReaderRemoved:
+			case accountusage.ReaderRemoved, accountusage.ReaderNotSignedIn:
+				// Not read there: a window closed before the sign-in was
+				// done says nothing (older collectors still send it).
 			case accountusage.ReaderOK:
 				in = append(in, m)
 			case accountusage.ReaderWindowOpen:
@@ -517,17 +519,23 @@ func openSignIns(browserDir string) (open, due map[int]bool) {
 // minute later). A window opened, here or from a dashboard link handled by
 // another process, redraws the list; one closed with its reading still to
 // run asks for a round now, which runs it and sends the result, and redraws.
+// A window still open is read as soon as it is signed in (readWindow).
 func (d *Desktop) watchSignIns() {
 	t := time.NewTicker(signInWatchEvery)
 	defer t.Stop()
 	dir := paths.Browser(d.a.Home)
 	was, _ := openSignIns(dir)
+	w := windowReads{next: map[int]time.Time{}, failed: map[int]string{}, done: make(chan windowRead, 1)}
 	for {
 		select {
 		case <-d.ctx.Done():
 			return
+		case r := <-w.done:
+			w.finished(d, r)
+			continue
 		case <-t.C:
 		}
+		w.start(d, dir)
 		open, due := openSignIns(dir)
 		changed, closed := len(open) != len(was), false
 		for s := range was {
@@ -538,6 +546,7 @@ func (d *Desktop) watchSignIns() {
 		}
 		was = open
 		if closed {
+			d.limits.due()
 			d.requestTick(tickPlain)
 		}
 		if changed {
@@ -545,4 +554,74 @@ func (d *Desktop) watchSignIns() {
 			d.Refresh()
 		}
 	}
+}
+
+// windowReadEvery is how often an open window that is not signed in yet is
+// looked at again; windowReadRetry how long after a reading that failed.
+const (
+	windowReadEvery = 4 * time.Second
+	windowReadRetry = 20 * time.Second
+	windowReadFor   = 45 * time.Second
+)
+
+// windowReads are the readings of open windows (owner direction
+// 2026-12-05: "I don't want it to have to close the window, I just want it
+// to read ... immediately"): one at a time, each window looked at every few
+// seconds until it is signed in (accountusage.ReadClaudeWebWindow), then
+// read there; the window is left open on the usage page.
+type windowReads struct {
+	running bool
+	next    map[int]time.Time
+	failed  map[int]string // the last failure logged, by slot
+	done    chan windowRead
+}
+
+type windowRead struct {
+	slot int
+	err  error
+}
+
+// start begins the reading of the first open window that is due.
+func (w *windowReads) start(d *Desktop, dir string) {
+	if w.running {
+		return
+	}
+	now := time.Now()
+	for _, p := range accountusage.ClaudeProfiles(dir) {
+		if !p.InUse || !p.SignInAt.After(p.AttemptAt) || now.Before(w.next[p.Slot]) {
+			continue
+		}
+		w.running, w.next[p.Slot] = true, now.Add(windowReadEvery)
+		go func(p accountusage.ClaudeProfile) {
+			ctx, cancel := context.WithTimeout(d.ctx, windowReadFor)
+			defer cancel()
+			_, err := accountusage.ReadClaudeWebWindow(ctx, p.Dir, paths.ClaudeSite(d.a.Home), d.a.Now())
+			w.done <- windowRead{p.Slot, err}
+		}(p)
+		return
+	}
+}
+
+// finished takes a reading's outcome: a reading made sends its rows up now
+// and the window shows them as soon as the server has them; a failure is
+// logged once and tried again later.
+func (w *windowReads) finished(d *Desktop, r windowRead) {
+	w.running = false
+	switch {
+	case errors.Is(r.err, accountusage.ErrWebNotYet):
+		return
+	case r.err != nil:
+		w.next[r.slot] = time.Now().Add(windowReadRetry)
+		if msg := r.err.Error(); msg != w.failed[r.slot] {
+			w.failed[r.slot] = msg
+			d.a.Log.Printf("claude-web: #%d could not be read in its open window: %s", r.slot, msg)
+		}
+		return
+	}
+	delete(w.failed, r.slot)
+	d.a.Log.Printf("claude-web: #%d read in its open window, which stays open on the usage page", r.slot)
+	d.limits.due()
+	d.requestTick(tickPlain)
+	d.load(nil)
+	d.Refresh()
 }

@@ -127,12 +127,14 @@ func TestSignInWindowPasskeys(t *testing.T) {
 		t.Fatalf("switch: %v / %v", with, without)
 	}
 	for _, args := range [][]string{with, without} {
-		if args[0] != "--user-data-dir=P" || args[len(args)-1] != "file:///page" || !slices.Contains(args, "--new-window") {
+		if args[0] != "--remote-debugging-port=0" || args[1] != "--user-data-dir=P" || args[len(args)-1] != "file:///page" || !slices.Contains(args, "--new-window") {
 			t.Fatalf("the window's command line: %v", args)
 		}
-		// Nothing is connected to the window.
-		for _, a := range args {
-			if strings.Contains(a, "remote-debugging") || strings.Contains(a, "load-extension") || strings.Contains(a, "headless") {
+		// Only the local debugging port the app reads the window through
+		// once it is signed in (claude_web_window.go): no other address, no
+		// extension, nothing headless.
+		for _, a := range args[1:] {
+			if strings.Contains(a, "remote-debugging") || strings.Contains(a, "remote-allow-origins") || strings.Contains(a, "load-extension") || strings.Contains(a, "headless") {
 				t.Fatalf("the sign-in window must be an ordinary one: %v", args)
 			}
 		}
@@ -297,7 +299,7 @@ func TestSignInStatus(t *testing.T) {
 		{"reads the account, not the line's organisation", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, AccountUUID: "u1", Orgs: []string{"o2"}, State: ReaderOK, SignInAt: tried, AttemptAt: opened}}, ReaderRemoved, opened},
 		{"the account, signed out", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, AccountUUID: "u1", State: ReaderSignedOut, SignInAt: tried, AttemptAt: opened}}, "", time.Time{}},
 		{"another account", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, AccountUUID: "u2", Orgs: []string{"o1"}, State: ReaderOK, SignInAt: tried, AttemptAt: opened}}, ReaderOtherAccount, opened},
-		{"closed without signing in", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, State: ReaderSignedOut, SignInAt: tried, AttemptAt: opened}}, ReaderNotSignedIn, opened},
+		{"closed without signing in", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, State: ReaderSignedOut, SignInAt: tried, AttemptAt: opened}}, ReaderRemoved, opened},
 		{"browser check", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, State: "error", Error: `the Claude usage page did not load its usage in time (the page was /settings/usage, "Just a moment...")`, SignInAt: tried, AttemptAt: opened}}, ReaderBlocked, opened},
 		{"another failure", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, State: "error", Error: "the browser did not start in time", SignInAt: tried, AttemptAt: opened}}, ReaderFailed, opened},
 	} {

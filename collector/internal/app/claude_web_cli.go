@@ -16,7 +16,8 @@ import (
 // The claude-web commands: the owner's side of the Claude website reading
 // (accountusage/claude_web*.go). Each Claude account has its own browser
 // profile here, numbered; signing in is the owner's own act, in an ordinary
-// browser window, and the collector never sees what is typed there.
+// browser window, and the collector attaches to its pages only once the
+// sign-in is done (accountusage/claude_web_window.go).
 
 // ClaudeWebCLI runs `claude-web <sub> [N]`.
 func (a *App) ClaudeWebCLI(ctx context.Context, sub string, args []string, passkeys bool) error {
@@ -42,7 +43,8 @@ func (a *App) ClaudeWebCLI(ctx context.Context, sub string, args []string, passk
 		}
 		fmt.Fprintf(a.Out, "Claude sign-in #%d: a browser window is open; it says which account to sign in as.\n", p.Slot)
 		fmt.Fprintln(a.Out, "It is a browser profile of the collector's own, apart from your everyday browser, so it holds")
-		fmt.Fprintln(a.Out, "no saved passwords: choose \"Continue with email\" and type the code Claude sends. Then close it.")
+		fmt.Fprintln(a.Out, "no saved passwords: choose \"Continue with email\" and type the code Claude sends. Once you are")
+		fmt.Fprintln(a.Out, "signed in, the app takes the window to the usage page and reads it there; close it whenever you like.")
 		fmt.Fprintln(a.Out, "From then on the collector opens that account's usage page about once an hour, out of sight,")
 		fmt.Fprintln(a.Out, "and reads the limit resets it holds. It clicks nothing and never uses a reset.")
 		fmt.Fprintln(a.Out, "For another account, run `claude-web add EMAIL` again (here or on any other machine).")
@@ -54,7 +56,16 @@ func (a *App) ClaudeWebCLI(ctx context.Context, sub string, args []string, passk
 		if err := accountusage.SignInClaudeProfile(browser, slot, passkeys); err != nil {
 			return err
 		}
-		fmt.Fprintf(a.Out, "Claude sign-in #%d: the window is open. Sign in, then close it.\n", slot)
+		fmt.Fprintf(a.Out, "Claude sign-in #%d: the window is open. Once you are signed in, the app reads it there.\n", slot)
+		return nil
+	case "usage":
+		if slot == 0 {
+			return errors.New("usage: claude-web usage N (see `claude-web list`)")
+		}
+		if _, err := accountusage.OpenClaudeUsageSlot(browser, slot, a.Now()); err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Out, "Claude sign-in #%d: its usage page is open; the app reads it there.\n", slot)
 		return nil
 	case "remove":
 		if slot == 0 {

@@ -109,12 +109,17 @@ func (a WebAccount) CanOpen() bool {
 	return a.State == WebSignedIn && slices.Contains(a.Where, WebHere)
 }
 
-// Says is the account's state in a few words: "signed in here",
-// "signed in on MINI", "signed in here and on MINI", "sign in here",
-// "signed out on MINI · sign in here", "sign-in window open",
-// "sign-in window open on MINI", "being read on MINI", "blocked by
-// claude.ai on MINI".
+// Says is the account's state in a few words: signed in, and where
+// ("signed in here", "signed in on MINI", "signed in here and on MINI"), or
+// "sign in here". Nothing in between (owner direction 2026-12-05: "you're
+// either signed in or not signed in ... And signed in on this machine or
+// another machine, or not. And that's all I care about"): a window open, a
+// reading under way or one that failed, a sign-out and a window closed before
+// the sign-in was done all say "sign in here".
 func (a WebAccount) Says() string {
+	if a.State != WebSignedIn {
+		return webSignInHere
+	}
 	here, others := false, []string(nil)
 	for _, w := range a.Where {
 		if w == WebHere {
@@ -124,39 +129,13 @@ func (a WebAccount) Says() string {
 		}
 	}
 	on := clip(strings.Join(others, ", "), webWhereMax)
-	where := func(verb string) string {
-		switch {
-		case here && on != "":
-			return verb + " here and on " + on
-		case on != "":
-			return verb + " on " + on
-		}
-		return verb + " here"
+	switch {
+	case here && on != "":
+		return "signed in here and on " + on
+	case on != "":
+		return "signed in on " + on
 	}
-	switch a.State {
-	case WebSignedIn:
-		return where("signed in")
-	case WebSignedOut:
-		if here && on == "" {
-			return "signed out here · sign in again"
-		}
-		return where("signed out") + " · " + webSignInHere
-	case WebOpening:
-		if on == "" {
-			// The collector reads a profile only once its window is closed
-			// (owner report 2026-12-05: signed in, the row still said the
-			// window was open, and nothing said to close it).
-			return "close the window when signed in"
-		}
-		return where("sign-in window open")
-	case WebReading:
-		return where("being read")
-	case WebTrouble:
-		if a.Why != "" {
-			return where(a.Why)
-		}
-	}
-	return webSignInHere
+	return "signed in here"
 }
 
 // Tone is how a renderer colours a row's state.
@@ -173,11 +152,8 @@ const (
 )
 
 func (a WebAccount) tone() Tone {
-	switch a.State {
-	case WebSignedIn:
+	if a.State == WebSignedIn {
 		return ToneOK
-	case WebOpening, WebReading:
-		return ToneBusy
 	}
 	return ToneWarn
 }
@@ -241,8 +217,13 @@ func WebRows(w WebSection) []PanelLine {
 		cols = []Col{{}, {Right: true, Gap: "   "}, {Gap: "   "}}
 	}
 	text := Align(cells, cols)
-	out := make([]PanelLine, 0, len(w.Accounts)+1)
-	for i, a := range w.Accounts {
+	out := make([]PanelLine, 0, len(w.Accounts)+2)
+	for _, i := range grouped(len(w.Accounts), func(i int) bool { return w.Accounts[i].Summary.Other }) {
+		if i < 0 {
+			out = append(out, otherHeading())
+			continue
+		}
+		a := w.Accounts[i]
 		l := PanelLine{Text: settingsIndent + text[i], Kind: LineAction, Row: RowAccount, Tone: a.tone(), Chips: a.Summary.chips()}
 		l.Cells[0], l.Cells[1] = clip(strings.TrimSpace(a.Name), webCellMax), a.Says()
 		if a.CanSignIn() || a.CanOpen() {
@@ -338,7 +319,12 @@ func OtherRows(w WebSection, provider string) []PanelLine {
 			cells[i] = []string{a.Summary.tagged(clip(strings.TrimSpace(a.Name), webNameMax)), a.Summary.figures()}
 		}
 		text := Align(cells, []Col{{}, {Right: true, Gap: "   "}})
-		for i, a := range p.Accounts {
+		for _, i := range grouped(len(p.Accounts), func(i int) bool { return p.Accounts[i].Summary.Other }) {
+			if i < 0 {
+				out = append(out, otherHeading())
+				continue
+			}
+			a := p.Accounts[i]
 			l := PanelLine{Text: strings.TrimRight(settingsIndent+text[i], " "), Kind: LineDim, Row: RowAccount, Chips: a.Summary.chips()}
 			l.Cells[0] = clip(strings.TrimSpace(a.Name), webCellMax)
 			out = append(out, l)
@@ -347,3 +333,28 @@ func OtherRows(w WebSection, provider string) []PanelLine {
 	return out
 }
 
+// grouped is the order n accounts are listed in (owner direction 2026-12-05:
+// "active on top, inactive under"): those the page tracks first, then, after
+// a -1 for the Other heading, those in its Other list, each group in the
+// order given.
+func grouped(n int, other func(int) bool) []int {
+	order := make([]int, 0, n+1)
+	var rest []int
+	for i := range n {
+		if other(i) {
+			rest = append(rest, i)
+		} else {
+			order = append(order, i)
+		}
+	}
+	if len(rest) > 0 {
+		order = append(append(order, -1), rest...)
+	}
+	return order
+}
+
+// otherHeading heads the accounts the page does not track, as its own list
+// is named.
+func otherHeading() PanelLine {
+	return PanelLine{Text: settingsIndent + "Other", Kind: LineDim}
+}

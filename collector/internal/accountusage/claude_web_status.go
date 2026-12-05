@@ -24,7 +24,9 @@ const (
 	// ReaderReading: the window was closed; the reading is due.
 	ReaderReading = "reading"
 	// ReaderNotSignedIn: the window was closed without signing in to
-	// claude.ai.
+	// claude.ai. No longer sent (collector 0.4.44: such a profile says
+	// ReaderRemoved, it does not read the account) and left out when an
+	// older collector sends it.
 	ReaderNotSignedIn = "not-signed-in"
 	// ReaderOtherAccount: the window was signed in to another account.
 	ReaderOtherAccount = "wrong-account"
@@ -81,7 +83,12 @@ func (p ClaudeProfile) SignInStatus(hashOf func(accountUUID string) string, now 
 	case p.AccountUUID != "":
 		return ReaderOtherAccount, at, true
 	case p.State == ReaderSignedOut:
-		return ReaderNotSignedIn, at, true
+		// Closed before the sign-in was done: this machine does not read
+		// the account, and every machine says "sign in here" as for any
+		// account nobody reads (owner report 2026-12-05: "What does not
+		// signed in here mean? It should just say sign in here like all the
+		// others"). Removed, not silent, so the row sent before is replaced.
+		return ReaderRemoved, at, true
 	case p.State == "error" && strings.Contains(p.Error, browserCheckTitle):
 		return ReaderBlocked, at, true
 	case p.State == "error":

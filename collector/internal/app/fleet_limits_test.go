@@ -50,7 +50,7 @@ func TestAccountLines(t *testing.T) {
 		{ID: "x2", Provider: "openai", Source: "codex", Acct: "a_8", AcctQ: "recorded", Plan: "Plus", Window: "week", Label: "eight@example.com", UsedPercent: f(20), ResetsAt: &reset, ObservedAt: obs, Status: "ok", QuotaSource: "account-api"},
 	}
 	web := []webAccount{{Acct: "a_1", Email: "one@example.com"}, {Acct: "a_2", Email: "two@example.com"}}
-	claude, others := accountLines(web, rows, now)
+	claude, others := accountLines(web, rows, nil, now)
 	if len(claude) != 2 || claude[1] != (tray.AccountSummary{}) {
 		t.Fatalf("claude summaries %+v", claude)
 	}

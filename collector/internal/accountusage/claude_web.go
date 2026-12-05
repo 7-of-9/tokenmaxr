@@ -165,8 +165,9 @@ var signInWindow = []string{"--window-position=120,80", "--window-size=1180,900"
 // ClaudeWebLogin opens an ordinary, visible browser window in the
 // collector's own profile, on a page that says which account to sign in as
 // (email; "" for any) with a link to the Claude sign-in page, and returns at
-// once. The owner signs in there and closes the window. It is a plain
-// browser: nothing is connected to it, so nothing can see what is typed.
+// once. The owner signs in there; the app then takes the window to the
+// usage page and reads it (claude_web_window.go). Nothing is attached to its
+// pages before the sign-in is done, so nothing sees what is typed.
 // On a machine that cannot use a phone's passkey the window offers none
 // (passkeys.go), unless passkeys asks for them.
 func ClaudeWebLogin(profile, email string, slot int, passkeys bool) error {
@@ -183,7 +184,7 @@ func ClaudeWebLogin(profile, email string, slot int, passkeys bool) error {
 // claude.ai's usage page, the page the hidden reading reads, for the owner
 // to see it for himself (owner direction 2026-12-05: "have the profile pop
 // up ... bring me directly to the settings page so I can eyeball myself
-// manually"). Like the sign-in window it is a plain browser.
+// manually"). Like the sign-in window, the app reads it while it is open.
 func ClaudeWebUsage(profile string, passkeys bool) error {
 	return claudeWebWindow(profile, passkeys, func(passkeyNote) (string, error) {
 		return claudeWebBase + "/settings/usage", nil
@@ -218,6 +219,9 @@ func claudeWebWindow(profile string, passkeys bool, page func(passkeyNote) (stri
 	}
 	if !open {
 		notePasskeys(profile, hide)
+		// The port file left by an earlier browser names a port that is
+		// closed now; this window writes its own.
+		os.Remove(filepath.Join(profile, devToolsPortFile))
 	}
 	cmd := exec.Command(exe, signInArgs(profile, addr, hide)...)
 	if err := cmd.Start(); err != nil {
@@ -230,7 +234,10 @@ func claudeWebWindow(profile string, passkeys bool, page func(passkeyNote) (stri
 // signInArgs is the sign-in window's command line: an ordinary window of
 // profile on page, without the passkey interface when hide.
 func signInArgs(profile, page string, hide bool) []string {
-	args := append([]string{"--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--new-window"}, signInWindow...)
+	// The local debugging port (0: the browser picks a free one and writes
+	// it to the profile) lets the app see when the sign-in is done and read
+	// the usage in this window (claude_web_window.go).
+	args := append([]string{"--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--new-window"}, signInWindow...)
 	if hide {
 		args = append(args, hidePasskeysArg)
 	}
@@ -482,7 +489,7 @@ func visitClaudeSite(ctx context.Context, profile string) (*claudeSite, error) {
 	if err := freeProfile(ctx, profile); err != nil {
 		return nil, err
 	}
-	portFile := filepath.Join(profile, "DevToolsActivePort")
+	portFile := filepath.Join(profile, devToolsPortFile)
 	os.Remove(portFile)
 	// Port 0: the browser picks a free local port and writes it to its
 	// profile. The window is placed off every screen and, on Windows,
@@ -546,7 +553,15 @@ func visitClaudeSite(ctx context.Context, profile string) (*claudeSite, error) {
 		return nil, err
 	}
 	conn = &cdpConn{ws: ws}
+	return readUsagePage(ctx, conn, base, true)
+}
 
+// readUsagePage takes the page conn is attached to to claude.ai's usage
+// page and returns what it found: the usage answer the page asks for, then,
+// asked for by the page itself, whose account it is and the usage of its
+// other organisations. hidden: the page is the hidden reading's, in a window
+// never shown (it is told it has the focus); else the owner's own window.
+func readUsagePage(ctx context.Context, conn *cdpConn, base *url.URL, hidden bool) (*claudeSite, error) {
 	var usageRequest, org, usageURL string
 	finished, signedOut := false, false
 	leftSite := func(raw string) {
@@ -609,8 +624,10 @@ func visitClaudeSite(ctx context.Context, profile string) (*claudeSite, error) {
 			return nil, err
 		}
 	}
-	// The page is told it has the focus, as a page in a window would.
-	conn.call(ctx, "Emulation.setFocusEmulationEnabled", map[string]bool{"enabled": true})
+	if hidden {
+		// The page is told it has the focus, as a page in a window would.
+		conn.call(ctx, "Emulation.setFocusEmulationEnabled", map[string]bool{"enabled": true})
+	}
 	if _, err := conn.call(ctx, "Page.navigate", map[string]string{"url": claudeWebBase + "/settings/usage"}); err != nil {
 		return nil, err
 	}

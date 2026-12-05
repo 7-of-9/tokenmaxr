@@ -2,6 +2,7 @@ package tray
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +112,32 @@ func TestAccountRows(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no Codex accounts heading")
+	}
+}
+
+// The accounts the page tracks come first; those in its Other list follow
+// under an "Other" heading, keeping their own actions.
+func TestAccountsGrouped(t *testing.T) {
+	w := WebSection{Open: true, Accounts: []WebAccount{
+		{Name: "a@example.com", State: WebSignedIn, Where: []string{WebHere}},
+		{Name: "b@example.com", Summary: AccountSummary{Other: true}},
+		{Name: "c@example.com", State: WebSignedIn, Where: []string{WebHere}},
+	}, OthersOpen: map[string]bool{"openai": true},
+		Others: []ProviderAccounts{{Provider: "openai", Name: "Codex", Accounts: []OtherAccount{
+			{Name: "d@example.com", Summary: AccountSummary{Other: true}}, {Name: "e@example.com"}}}}}
+	v := View{Machine: "STUDIO", Providers: []ProviderLine{{Provider: "anthropic", Name: "Claude"}, {Provider: "openai", Name: "Codex"}}}
+	var got []string
+	for _, l := range panel(v, w) {
+		switch {
+		case l.Row == RowAccount:
+			got = append(got, l.Cells[0]+" "+l.Action.String())
+		case strings.TrimSpace(l.Text) == "Other":
+			got = append(got, "Other")
+		}
+	}
+	want := []string{"a@example.com claude-sign-in-0", "c@example.com claude-sign-in-2", "Other", "b@example.com claude-sign-in-1",
+		"e@example.com none", "Other", "d@example.com none"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

@@ -42,8 +42,22 @@ type fleetLimits struct {
 	mu   sync.Mutex
 	at   time.Time
 	rows []dash.Row
+	// tracking is which accounts the page tracks (dash.Tracked).
+	tracking map[string]bool
 	// failed is the last failure logged, so a lasting one is logged once.
 	failed string
+	// force is how many of the next reads ask the server whatever the
+	// time (due).
+	force int
+}
+
+// due makes the next two reads ask the server at once: a reading of this
+// machine's was just made, and its rows go up in the tick that is running
+// or the next one, so the window shows them as soon as they are there.
+func (f *fleetLimits) due() {
+	f.mu.Lock()
+	f.force = 2
+	f.mu.Unlock()
 }
 
 // read asks the server for the rows when due and reports whether it got
@@ -59,9 +73,10 @@ func (f *fleetLimits) read(ctx context.Context, a *App) bool {
 	}
 	now := a.Now()
 	f.mu.Lock()
-	due := f.at.IsZero() || now.Sub(f.at) >= fleetLimitsEvery || now.Before(f.at)
+	due := f.at.IsZero() || now.Sub(f.at) >= fleetLimitsEvery || now.Before(f.at) || f.force > 0
 	if due {
 		f.at = now
+		f.force = max(f.force-1, 0)
 	}
 	f.mu.Unlock()
 	if !due {
@@ -69,7 +84,7 @@ func (f *fleetLimits) read(ctx context.Context, a *App) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, fleetLimitsTimeout)
 	defer cancel()
-	rows, err := upload.NewClient(cfg.Server(), sec.Token, a.Version).GetFleetLimits(ctx)
+	got, err := upload.NewClient(cfg.Server(), sec.Token, a.Version).GetFleetLimits(ctx)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err != nil {
@@ -83,7 +98,7 @@ func (f *fleetLimits) read(ctx context.Context, a *App) bool {
 		}
 		return false
 	}
-	f.rows, f.failed = rows, ""
+	f.rows, f.tracking, f.failed = got.Items, got.Tracking, ""
 	return true
 }
 
@@ -92,6 +107,13 @@ func (f *fleetLimits) all() []dash.Row {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.rows
+}
+
+// choices are which accounts the page tracks, as last read.
+func (f *fleetLimits) choices() map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tracking
 }
 
 // withServerRows are the fleet's owner files with the server's rows added
@@ -147,8 +169,10 @@ func ownerRow(r dash.Row) ghpub.OwnerRow {
 
 // accountLines sums up the dashboard's lines for the Claude accounts' rows
 // (by account hash) and lists the other providers' accounts, each
-// provider's most available first, as the page orders them.
-func accountLines(web []webAccount, rows []dash.Row, now time.Time) (claude []tray.AccountSummary, others []tray.ProviderAccounts) {
+// provider's most available first, as the page orders them. An account the
+// page does not track (its Other list; tracking) is marked Other: a Claude
+// login is when none of its lines is tracked.
+func accountLines(web []webAccount, rows []dash.Row, tracking map[string]bool, now time.Time) (claude []tray.AccountSummary, others []tray.ProviderAccounts) {
 	claude = make([]tray.AccountSummary, len(web))
 	if len(rows) == 0 {
 		return claude, nil
@@ -167,12 +191,15 @@ func accountLines(web []webAccount, rows []dash.Row, now time.Time) (claude []tr
 		if p == model.ProviderAnthropic {
 			for i, w := range web {
 				var mine []dash.Account
+				tracked := false
 				for _, a := range sorted {
 					if a.Acct != "" && a.Acct == w.Acct {
 						mine = append(mine, a)
+						tracked = tracked || dash.Tracked(tracking, a)
 					}
 				}
 				claude[i] = tray.SummaryOf(mine, now)
+				claude[i].Other = len(mine) > 0 && !tracked
 			}
 			continue
 		}
@@ -182,7 +209,9 @@ func accountLines(web []webAccount, rows []dash.Row, now time.Time) (claude []tr
 			if name == "" {
 				name = "Unknown account"
 			}
-			pa.Accounts = append(pa.Accounts, tray.OtherAccount{Name: name, Summary: tray.SummaryOf([]dash.Account{a}, now)})
+			sum := tray.SummaryOf([]dash.Account{a}, now)
+			sum.Other = !dash.Tracked(tracking, a)
+			pa.Accounts = append(pa.Accounts, tray.OtherAccount{Name: name, Summary: sum})
 		}
 		pa.Name = byProvider[p][0].Tool
 		others = append(others, pa)

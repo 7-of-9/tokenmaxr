@@ -27,11 +27,14 @@ func TestWebAccountSays(t *testing.T) {
 		{WebAccount{State: WebSignedIn, Where: []string{WebHere}}, "signed in here", false},
 		{WebAccount{State: WebSignedIn, Where: []string{"MINI"}}, "signed in on MINI", false},
 		{WebAccount{State: WebSignedIn, Where: []string{WebHere, "MINI", "TOWER"}}, "signed in here and on MINI, TOWER", false},
+		// Anything but signed in is "sign in here", whatever is under way.
 		{WebAccount{State: WebNeeded}, "sign in here", true},
-		{WebAccount{State: WebSignedOut, Where: []string{"MINI"}}, "signed out on MINI · sign in here", true},
-		{WebAccount{State: WebSignedOut, Where: []string{WebHere}}, "signed out here · sign in again", true},
-		{WebAccount{State: WebOpening}, "close the window when signed in", true},
-		{WebAccount{State: WebOpening, Where: []string{"MINI"}}, "sign-in window open on MINI", true},
+		{WebAccount{State: WebSignedOut, Where: []string{"MINI"}}, "sign in here", true},
+		{WebAccount{State: WebSignedOut, Where: []string{WebHere}}, "sign in here", true},
+		{WebAccount{State: WebOpening}, "sign in here", true},
+		{WebAccount{State: WebOpening, Where: []string{"MINI"}}, "sign in here", true},
+		{WebAccount{State: WebReading, Where: []string{WebHere}}, "sign in here", true},
+		{WebAccount{State: WebTrouble, Where: []string{"MINI"}, Why: "blocked by claude.ai"}, "sign in here", true},
 		// Many machines never widen the row past the sheet.
 		{WebAccount{State: WebSignedIn, Where: []string{"ONE-LONG-MACHINE", "TWO-LONG-MACHINE", "THREE"}}, "signed in on ONE-LONG-MACHINE, TWO-LON…", false},
 	}

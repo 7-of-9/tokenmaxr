@@ -516,7 +516,9 @@ function resetReaders(rows: LimitRow[], now: number): ResetReader[] {
     if (!held || (time(row.observedAt) ?? 0) > (time(held.observedAt) ?? 0)) byMachine.set(machine, row)
   }
   return [...byMachine]
-    .filter(([, row]) => row.status !== 'removed')
+    // A window closed before the sign-in was done says nothing (collector 0.4.44 sends 'removed'; older ones still
+    // send 'not-signed-in'): the account shows as one nobody reads (owner report 2026-12-05).
+    .filter(([, row]) => row.status !== 'removed' && row.status !== 'not-signed-in')
     .map(([machine, row]): ResetReader => {
       const at = time(row.observedAt) ?? 0
       const status = (row.status || 'ok') as ReaderState
