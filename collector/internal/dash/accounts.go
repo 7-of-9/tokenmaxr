@@ -128,6 +128,10 @@ type Credit struct {
 	// ExpiresAt: unused credit lapses then and the next one is granted.
 	ExpiresAt  *time.Time
 	ObservedAt time.Time
+	// Monthly: the plan's monthly credit as claude.ai's billing page shows
+	// it (scope "monthly"): Remaining is the month's amount, not what is
+	// left of it.
+	Monthly bool
 }
 
 // Extra is pay-as-you-go use past the plan, when the tool reports it.
@@ -511,7 +515,8 @@ func apiCredit(rows []Row, now time.Time) *Credit {
 	if expires != nil && !expires.After(now) {
 		return nil
 	}
-	c := &Credit{Key: r.ID, Remaining: int64(math.Round(*r.Remaining)), Currency: "USD", ExpiresAt: expires, ObservedAt: timeOrZero(r.ObservedAt)}
+	c := &Credit{Key: r.ID, Remaining: int64(math.Round(*r.Remaining)), Currency: "USD", ExpiresAt: expires, ObservedAt: timeOrZero(r.ObservedAt),
+		Monthly: r.Scope == "monthly"}
 	if r.Total != nil && finite(*r.Total) && *r.Total >= *r.Remaining {
 		t := int64(math.Round(*r.Total))
 		c.Total = &t

@@ -384,8 +384,13 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 			continue
 		}
 		file := claudeWebFile(outDir, site.account, page.org)
+		before := readClaudeWebFile(file)
 		reading := ClaudeWebReading{Schema: 1, AccountUUID: site.account, Email: site.email, OrgUUID: page.org, ObservedAt: at,
-			Resets: keepZeroKinds(readClaudeWebFile(file), resets, at), Reader: ReaderOK, AttemptAt: at}
+			Resets: keepZeroKinds(before, resets, at), Reader: ReaderOK, AttemptAt: at, Credit: ClaudeWebCredit(page.credit)}
+		if page.credit == nil && before != nil {
+			// The billing request failed: the last credit stands.
+			reading.Credit = before.Credit
+		}
 		b, err := json.Marshal(reading)
 		if err != nil {
 			return nil, errors.New("the Claude website reading could not be encoded")

@@ -100,3 +100,28 @@ func TestSignInArgsHavePort(t *testing.T) {
 		}
 	}
 }
+
+// The billing page's answer: the monthly credit of a linked Console
+// organisation, in cents, with the next grant.
+func TestClaudeWebCredit(t *testing.T) {
+	linked := `{"status":"linked","link":{"console_org":{"id":"c0ffee00-0000-4000-8000-000000000001","name":"ACME"},"linked_at":"2026-11-01T07:33:08Z"},
+		"monthly_credit_usd":"200.00","team_pool":null,"next_grant_at":"2026-12-15T07:40:14Z","grant_due":false,
+		"granted_total_usd":"400.00","grant_count":2,"last_grant":{"period_start":"2026-11-14","grant_kind":"cycle","amount_usd":"200.00"}}`
+	c := ClaudeWebCredit([]byte(linked))
+	if c == nil || c.Monthly != 20000 || c.Currency != "USD" || c.NextGrantAt == nil || !c.NextGrantAt.Equal(time.Date(2026, 12, 15, 7, 40, 14, 0, time.UTC)) {
+		t.Fatalf("linked: %+v", c)
+	}
+	if c := ClaudeWebCredit([]byte(`{"status":"linked","monthly_credit_usd":"12.345"}`)); c == nil || c.Monthly != 1235 || c.NextGrantAt != nil {
+		t.Fatalf("cents: %+v", c)
+	}
+	for _, body := range []string{
+		``, `not json`, `{"status":"unlinked","monthly_credit_usd":null}`, `{"status":"unlinked"}`,
+		`{"status":"linked","monthly_credit_usd":null}`, `{"status":"linked","monthly_credit_usd":"0.00"}`,
+		`{"status":"linked","monthly_credit_usd":"-5"}`, `{"status":"linked","monthly_credit_usd":"lots"}`,
+		`{"status":"linked","monthly_credit_usd":"99999999"}`,
+	} {
+		if c := ClaudeWebCredit([]byte(body)); c != nil {
+			t.Errorf("%s: %+v, want none", body, c)
+		}
+	}
+}

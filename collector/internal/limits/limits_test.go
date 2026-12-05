@@ -448,6 +448,33 @@ func TestClaudeSiteResets(t *testing.T) {
 	if mine := rows["a_acct-1/Weekly"]; mine.Label == "Other@Example.com" {
 		t.Fatalf("the login's row took the website's spelling of the email: %+v", mine)
 	}
+	for _, r := range Collect(&sources.Env{Home: home, HashID: hash, ClaudeSite: site, Machine: "Studio PC"}) {
+		if r.Window == "credit" {
+			t.Fatalf("a credit row with no credit read: %+v", r)
+		}
+	}
+
+	// The plan's monthly API credit from the billing page: a "credit" row of
+	// scope "monthly", the month's amount, lapsing at the next grant.
+	next := now.Add(10 * 24 * time.Hour)
+	withCredit := fmt.Sprintf(`{"schema":1,"accountUuid":"acct-2","email":"Other@Example.com","organizationUuid":"org-2","observedAt":%q,"resets":[{"kind":"Weekly","count":3}],"credit":{"monthly":20000,"currency":"USD","nextGrantAt":%q}}`,
+		now.Add(-10*time.Minute).Format(time.RFC3339), next.Format(time.RFC3339))
+	os.WriteFile(filepath.Join(site, "other.json"), []byte(withCredit), 0o600)
+	var credits []model.LimitSnapshot
+	for _, r := range Collect(&sources.Env{Home: home, HashID: hash, ClaudeSite: site, Machine: "Studio PC"}) {
+		if r.Window == "credit" {
+			credits = append(credits, r)
+		}
+	}
+	if len(credits) != 1 {
+		t.Fatalf("credit rows: %+v", credits)
+	}
+	c := credits[0]
+	if c.Acct != "a_acct-2" || c.Org != "a_org|org-2" || c.Scope != CreditMonthly || c.Remaining == nil || *c.Remaining != 20000 ||
+		c.Total == nil || *c.Total != 20000 || c.Currency != "USD" || c.ResetsAt == nil || !c.ResetsAt.Equal(next) ||
+		c.Count != nil || c.UsedPercent != nil || c.Label != "Other@Example.com" || !c.ObservedAt.Equal(now.Add(-10*time.Minute)) {
+		t.Fatalf("credit row: %+v", c)
+	}
 }
 
 // A sign-in started from the dashboard that reads nothing yet says, on the

@@ -386,11 +386,18 @@ function CreditTag({ account }: { account: Account }) {
   const credit = account.credit
   if (!credit) return null
   const left = money(credit.remaining, credit.currency)
-  const tip = [
-    `API credit · ${left}${credit.total !== null ? ` of ${money(credit.total, credit.currency)}` : ''} left`,
-    credit.expiresAt !== null ? `expires ${RESET_DATE.format(new Date(credit.expiresAt))}` : '',
-  ].filter(Boolean).join(' · ')
-  return <span className={`limits-credit${credit.remaining === 0 ? ' is-spent' : ''}`} title={tip} role="img" aria-label={tip}><span>API</span>{left}</span>
+  // A monthly credit read from claude.ai's billing page is the month's amount, not what is left (owner report
+  // 2026-12-05: "Billing has got the monthly credit dollar amount ... $200. Why doesn't that show in the UI?").
+  const tip = credit.monthly
+    ? [
+        `API credit · ${left} a month, from the plan`,
+        credit.expiresAt !== null ? `next granted ${RESET_DATE.format(new Date(credit.expiresAt))}` : '',
+      ].filter(Boolean).join(' · ')
+    : [
+        `API credit · ${left}${credit.total !== null ? ` of ${money(credit.total, credit.currency)}` : ''} left`,
+        credit.expiresAt !== null ? `expires ${RESET_DATE.format(new Date(credit.expiresAt))}` : '',
+      ].filter(Boolean).join(' · ')
+  return <span className={`limits-credit${credit.remaining === 0 ? ' is-spent' : ''}`} title={tip} role="img" aria-label={tip}><span>API</span>{left}{credit.monthly ? '/mo' : ''}</span>
 }
 
 const emailClass = (account: Account) => `limits-line__email${account.payer?.retired ? ' is-retired' : ''}`

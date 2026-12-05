@@ -40,6 +40,13 @@ func TestSummaryOf(t *testing.T) {
 		t.Errorf("summary %+v", s)
 	}
 
+	// The plan's monthly credit from the billing page says "/mo", and its
+	// next grant tomorrow is no warning.
+	seat.Credit = &dash.Credit{Remaining: 20000, Currency: "USD", Monthly: true, ExpiresAt: ptrT(now.Add(20 * time.Hour))}
+	if s := SummaryOf([]dash.Account{seat}, now); s.API != (Chip{Text: "API $200/mo", Tone: ChipGood}) {
+		t.Errorf("monthly %+v", s.API)
+	}
+
 	// Nothing held, read from claude.ai: "no resets"; an unknown payer's
 	// tag is drawn off.
 	none := dash.Account{Provider: "anthropic", Payer: &dash.Payer{Code: "???", Unknown: true}, Readers: ok}

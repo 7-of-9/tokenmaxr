@@ -700,6 +700,11 @@ const maxResetExpiry = 399 * 24 * time.Hour
 // has its own row.
 const ReaderScope = "reader"
 
+// CreditMonthly is the scope of a "credit" row that is a plan's monthly API
+// credit as claude.ai's billing page shows it: the month's amount, not what
+// is left of it (claudeSiteResets).
+const CreditMonthly = "monthly"
+
 // claudeSiteResets adds, to the Claude rows, the unused limit resets that
 // the Claude website's usage page lists (accountusage.RefreshClaudeWeb): one
 // "resets" row per kind (Fable, Weekly, ...) with its count and first
@@ -762,6 +767,20 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 			kept = append(kept, x)
 		}
 		rows = kept
+		if c := r.Credit; c != nil && c.Monthly > 0 && c.Monthly <= maxCreditMinor {
+			// The plan's monthly API credit (claude.ai's billing page): a
+			// "credit" window of scope "monthly", the month's amount as both
+			// remaining and total (what is left is the Console's), lapsing
+			// when the next is granted.
+			amount, total := c.Monthly, c.Monthly
+			x := row(CreditMonthly)
+			x.ID = orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, acct, org, "credit", CreditMonthly)
+			x.Window, x.Remaining, x.Total, x.Currency, x.ObservedAt = "credit", &amount, &total, c.Currency, r.ObservedAt
+			if c.NextGrantAt != nil && c.NextGrantAt.After(now) {
+				x.ResetsAt = c.NextGrantAt
+			}
+			rows = append(rows, x)
+		}
 		for _, held := range r.Resets {
 			kind := sanitize(held.Kind)
 			if kind == "" || kind == ReaderScope || held.Count < 0 || held.Count > 999 {

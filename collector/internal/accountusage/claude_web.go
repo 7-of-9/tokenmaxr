@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -36,6 +37,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -83,6 +85,52 @@ type ClaudeWebReading struct {
 	// account or organisation), at AttemptAt.
 	Reader    string    `json:"reader,omitempty"`
 	AttemptAt time.Time `json:"attemptAt,omitzero"`
+	// Credit is the plan's monthly API credit, as claude.ai's billing page
+	// shows it; nil when the organisation has none.
+	Credit *ClaudeCredit `json:"credit,omitempty"`
+}
+
+// ClaudeCredit is the API credit a Claude plan grants each month to the
+// Console organisation linked to it, as claude.ai's billing page shows it
+// (owner report 2026-12-05: "Billing has got the monthly credit dollar
+// amount ... $200. Why doesn't that show in the UI?"): the amount, and when
+// the next one is granted. What is left of it is kept by the Console, not
+// claude.ai.
+type ClaudeCredit struct {
+	// Monthly is the amount in the currency's minor units (cents).
+	Monthly     int64      `json:"monthly"`
+	Currency    string     `json:"currency"`
+	NextGrantAt *time.Time `json:"nextGrantAt,omitempty"`
+}
+
+// claudeCreditPath is what claude.ai's billing page asks for the linked
+// Console organisation and its monthly credit, for one organisation.
+const claudeCreditPath = "/api/quirky-lollipop/link-state"
+
+// ClaudeWebCredit reads the billing page's answer: the monthly credit of a
+// linked Console organisation; nil when there is none or the answer is not
+// understood.
+func ClaudeWebCredit(body []byte) *ClaudeCredit {
+	var v struct {
+		Status      string  `json:"status"`
+		MonthlyUSD  *string `json:"monthly_credit_usd"`
+		NextGrantAt *string `json:"next_grant_at"`
+	}
+	if json.Unmarshal(body, &v) != nil || v.Status != "linked" || v.MonthlyUSD == nil {
+		return nil
+	}
+	usd, err := strconv.ParseFloat(strings.TrimSpace(*v.MonthlyUSD), 64)
+	if err != nil || usd <= 0 || usd > 1_000_000 {
+		return nil
+	}
+	c := &ClaudeCredit{Monthly: int64(math.Round(usd * 100)), Currency: "USD"}
+	if v.NextGrantAt != nil {
+		if t, err := time.Parse(time.RFC3339, *v.NextGrantAt); err == nil {
+			t = t.UTC()
+			c.NextGrantAt = &t
+		}
+	}
+	return c
 }
 
 // How a reader's last attempt went.
@@ -463,6 +511,9 @@ type claudeSite struct {
 type claudeOrgPage struct {
 	org  string
 	body []byte
+	// credit is the billing page's answer for the organisation (nil when
+	// it could not be read).
+	credit []byte
 }
 
 // maxClaudeOrgs bounds the organisations read for one account.
@@ -693,7 +744,7 @@ func readUsagePage(ctx context.Context, conn *cdpConn, base *url.URL, hidden boo
 	if account == "" {
 		return nil, errors.New("the Claude website did not say whose usage this is")
 	}
-	site := &claudeSite{account: account, email: email, pages: []claudeOrgPage{{org, body}}}
+	site := &claudeSite{account: account, email: email, pages: []claudeOrgPage{{org: org, body: body}}}
 	// The account's other organisations: the same request the page makes
 	// when the organisation is switched. One that has no Claude plan (an
 	// API organisation) answers without a reset list and is left out.
@@ -711,7 +762,15 @@ func readUsagePage(ctx context.Context, conn *cdpConn, base *url.URL, hidden boo
 			break
 		}
 		if _, ok := ClaudeWebResets([]byte(value), time.Now()); ok {
-			site.pages = append(site.pages, claudeOrgPage{other, []byte(value)})
+			site.pages = append(site.pages, claudeOrgPage{org: other, body: []byte(value)})
+		}
+	}
+	// Each organisation's monthly API credit: the billing page's own
+	// request. A failure leaves the credit out, not the reading.
+	for i := range site.pages {
+		q := url.Values{"organization_uuid": {site.pages[i].org}, "include_candidates": {"false"}}
+		if value, err := evaluate(fetch(claudeCreditPath + "?" + q.Encode())); err == nil && value != "" {
+			site.pages[i].credit = []byte(value)
 		}
 	}
 	return site, nil

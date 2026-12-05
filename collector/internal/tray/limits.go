@@ -79,10 +79,14 @@ func SummaryOf(lines []dash.Account, now time.Time) AccountSummary {
 		}
 		if c := a.Credit; c != nil && s.API.Text == "" {
 			s.API = Chip{Text: "API " + dash.Money(c.Remaining, c.Currency), Tone: ChipGood}
+			if c.Monthly {
+				s.API.Text += "/mo"
+			}
 			switch {
 			case c.Remaining == 0:
 				s.API.Tone = ChipBad
-			case c.ExpiresAt != nil && c.ExpiresAt.Sub(now) < soonResets:
+			case !c.Monthly && c.ExpiresAt != nil && c.ExpiresAt.Sub(now) < soonResets:
+				// A monthly amount near its next grant is not running out.
 				s.API.Tone = ChipWarn
 			}
 		}

@@ -118,6 +118,11 @@ export interface ApiCredit {
   /** Unused credit lapses then; the next one is granted. */
   expiresAt: number | null
   observedAt: number
+  /**
+   * The plan's monthly credit as claude.ai's billing page shows it (scope "monthly", collector 0.4.44): remaining is
+   * the month's amount, not what is left of it (the Console keeps that), and expiresAt the next grant.
+   */
+  monthly: boolean
 }
 
 export interface Account {
@@ -541,6 +546,7 @@ function apiCredit(rows: LimitRow[], now: number): ApiCredit | undefined {
     currency: /^[A-Z]{3}$/.test(row.currency || '') ? row.currency as string : 'USD',
     expiresAt,
     observedAt: time(row.observedAt) ?? 0,
+    monthly: row.scope === 'monthly',
   }
 }
 

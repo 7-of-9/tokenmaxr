@@ -486,7 +486,13 @@ console.log('limits.test.ts: ok')
   ], NOW)
   assert.deepEqual(account.resets.map((held) => [held.kind, held.count]), [['Fable', 1], ['Weekly', 2]])
   assert.equal(resetCount(account), 3)
-  assert.deepEqual([account.credit?.remaining, account.credit?.total, account.credit?.currency], [19999, 20000, 'USD'])
+  assert.deepEqual([account.credit?.remaining, account.credit?.total, account.credit?.currency, account.credit?.monthly], [19999, 20000, 'USD', false])
+  // The plan's monthly credit read from claude.ai's billing page (scope "monthly"): the month's amount.
+  const [monthly] = buildAccounts([
+    { ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) },
+    { ...claude, id: '1'.repeat(32), window: 'credit', scope: 'monthly', remaining: 20000, total: 20000, currency: 'USD', resetsAt: iso(10 * 24 * H) },
+  ], NOW)
+  assert.deepEqual([monthly.credit?.remaining, monthly.credit?.monthly], [20000, true])
   assert.deepEqual([account.scoped.length, account.state, account.week?.used], [0, 'ready', 40])
   assert.equal(money(19999, 'USD'), '$199.99')
   assert.equal(money(20000, 'USD'), '$200')
