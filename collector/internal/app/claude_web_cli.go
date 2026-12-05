@@ -133,8 +133,12 @@ func (a *App) claudeWebList() error {
 
 func readerLine(p accountusage.ClaudeProfile, now time.Time) string {
 	switch {
+	case p.InUse && !p.ReadAt.IsZero():
+		// The app reads an open window there (collector 0.4.44, hourly
+		// since 0.4.46): nothing to close.
+		return "(window open, read " + p.ReadAt.Local().Format("2 Jan 15:04") + "; the app reads it there)"
 	case p.InUse:
-		return "(window open: close it to let the reading run)"
+		return "(window open: the app reads it there once claude.ai is signed in)"
 	case p.State == accountusage.ReaderSignedOut && p.Email == "":
 		return fmt.Sprintf("(sign in: `claude-web login %d`)", p.Slot)
 	case p.State == accountusage.ReaderSignedOut:
