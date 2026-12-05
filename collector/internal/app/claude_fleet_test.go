@@ -185,3 +185,51 @@ func TestFleetOwnersRead(t *testing.T) {
 		t.Fatal("read without a GitHub sign-in")
 	}
 }
+
+// A sign-in started from the dashboard that reads nothing yet shows how it
+// stands: a window open, being read, or what stopped it; a reading on any
+// machine still wins.
+func TestWebAccountsSignInsUnderWay(t *testing.T) {
+	now := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
+	min := now.Add(-time.Minute)
+	owners := []fleetOwner{
+		{Label: "MINI", Rows: []ghpub.OwnerRow{
+			fleetRow("a_1", "one@example.com", "resets", "reader", "MINI", "window-open", min),
+			fleetRow("a_2", "two@example.com", "resets", "reader", "MINI", "blocked", min),
+			fleetRow("a_3", "three@example.com", "resets", "reader", "MINI", "reading", min),
+			// Read for one organisation, a window open for another: read.
+			fleetRow("a_4", "four@example.com", "resets", "reader", "MINI", "ok", min),
+			fleetRow("a_4", "four@example.com", "resets", "reader", "MINI", "window-open", now),
+			// A status a later collector may send counts as a failure.
+			fleetRow("a_5", "five@example.com", "resets", "reader", "MINI", "some-new-state", min),
+		}},
+		{Label: "TOWER", Rows: []ghpub.OwnerRow{
+			fleetRow("a_2", "", "resets", "reader", "TOWER", "blocked", min),
+		}},
+	}
+	profiles := []webProfile{
+		// Here a window was signed in to another account than the line's.
+		{Acct: "a_9", Email: "nine@example.com", State: accountusage.ReaderOK, Read: true, For: "a_6", Status: accountusage.ReaderOtherAccount},
+		{For: "a_7", Status: accountusage.ReaderNotSignedIn},
+	}
+	labels := map[string]string{"a_6": "six@example.com", "a_7": "seven@example.com"}
+	got := webAccounts(owners, profiles, labels, "HERE-PC", now)
+	want := []string{
+		"five@example.com: reading failed on MINI",
+		"four@example.com: signed in on MINI",
+		"nine@example.com: signed in here",
+		"one@example.com: sign-in window open on MINI",
+		"seven@example.com: not signed in here",
+		"six@example.com: other account signed in here",
+		"three@example.com: being read on MINI",
+		"two@example.com: blocked by claude.ai on MINI, TOWER",
+	}
+	if !slices.Equal(says(got), want) {
+		t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(says(got), "\n"), strings.Join(want, "\n"))
+	}
+	for _, w := range got {
+		if w.State != tray.WebSignedIn && !w.CanSignIn() {
+			t.Errorf("%s: its row does not open the sign-in window", w.Name)
+		}
+	}
+}

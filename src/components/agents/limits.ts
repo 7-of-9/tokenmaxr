@@ -483,11 +483,24 @@ function heldResets(rows: LimitRow[], now: number): HeldResets[] {
  * in to it): its "resets" row with scope "reader", the machine's label in detail, and its last attempt's outcome in
  * status. ok: read within READER_STALE_MS; signed-out: the profile's sign-in has lapsed; stale: no attempt for longer
  * (the machine is off, or its collector stopped). A machine that no longer reads it says "removed" and is left out.
+ * Since collector 0.4.38 a sign-in started from this page's button says, until it reads the line, how it stands
+ * (owner report 2026-12-05: signed in, refreshed, and the line still said "sign in", with no way to see why):
+ * window-open (the reading waits for the window to be closed), reading (closed, about to be read), wrong-account
+ * (signed in to another account), blocked (claude.ai answered the reading with its "Just a moment" browser check),
+ * error (another failure), not-signed-in (closed before claude.ai was signed in). A status no collector sends yet
+ * counts as error.
  */
+export type ReaderState = 'ok' | 'window-open' | 'reading' | 'wrong-account' | 'blocked' | 'error' | 'not-signed-in' | 'signed-out' | 'stale'
+
 export interface ResetReader {
   machine: string
-  state: 'ok' | 'signed-out' | 'stale'
+  state: ReaderState
   at: number
+}
+
+/** The reader states, the one that says most about an account first. */
+const READER_RANK: Record<ReaderState, number> = {
+  ok: 0, 'window-open': 1, reading: 2, 'wrong-account': 3, blocked: 4, error: 5, 'not-signed-in': 6, 'signed-out': 7, stale: 8,
 }
 
 /** A reader reads hourly; three hours without an attempt means it has stopped. */
@@ -502,15 +515,15 @@ function resetReaders(rows: LimitRow[], now: number): ResetReader[] {
     const held = byMachine.get(machine)
     if (!held || (time(row.observedAt) ?? 0) > (time(held.observedAt) ?? 0)) byMachine.set(machine, row)
   }
-  const rank = { ok: 0, 'signed-out': 1, stale: 2 }
   return [...byMachine]
     .filter(([, row]) => row.status !== 'removed')
     .map(([machine, row]): ResetReader => {
       const at = time(row.observedAt) ?? 0
-      const state = now - at > READER_STALE_MS ? 'stale' : row.status === 'signed-out' ? 'signed-out' : 'ok'
+      const status = (row.status || 'ok') as ReaderState
+      const state: ReaderState = now - at > READER_STALE_MS ? 'stale' : status !== 'stale' && Object.hasOwn(READER_RANK, status) ? status : 'error'
       return { machine: machine || 'a machine', state, at }
     })
-    .sort((a, b) => rank[a.state] - rank[b.state] || b.at - a.at)
+    .sort((a, b) => READER_RANK[a.state] - READER_RANK[b.state] || b.at - a.at)
 }
 
 /** The newest API credit reading; none once it has expired (the next grant arrives with the next reading). */
@@ -537,12 +550,17 @@ export function resetCount(account: Account): number {
 /**
  * The collector's sign-in link for a Claude account (collector 0.4.35): the system hands it to tokenmaxr on this
  * computer, which opens a Chrome window of its own that names the account to sign in as. The account hash picks the
- * collector profile that already reads the account; the email names it on the page.
+ * collector profile that already reads the account; the email names it on the page. The organisation's hash and kind
+ * name this line, on which the collector (0.4.38 or later) reports how the sign-in stands until it reads it.
  */
-export function signInLink(account: Pick<Account, 'email' | 'acct'>): string {
+export function signInLink(account: Pick<Account, 'email' | 'acct'> & Partial<Pick<Account, 'orgId' | 'orgKind'>>): string {
   const q = new URLSearchParams()
   if (account.email) q.set('email', account.email)
   if (account.acct) q.set('acct', account.acct)
+  if (account.acct && account.orgId && account.orgKind) {
+    q.set('org', account.orgId)
+    q.set('kind', account.orgKind)
+  }
   return `tokenmaxr://claude-sign-in?${q.toString()}`
 }
 
@@ -860,6 +878,10 @@ export function mockLimits(now: number): LimitRow[] {
     row({ id: 'm14', provider: 'anthropic', source: 'claude-code', window: 'session', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Sam Example', plan: 'Max (20x)', org: 'a_00000000000000e2', orgKind: 'personal', usedPercent: 12, resetsAt: at(1 * H + 5 * MIN) }),
     row({ id: 'm15', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Sam Example', plan: 'Max (20x)', org: 'a_00000000000000e2', orgKind: 'personal', usedPercent: 23, resetsAt: at(5 * D + 2 * H) }),
     row({ id: 'm17', provider: 'anthropic', source: 'claude-code', window: 'plan', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Sam Example', plan: 'Max (20x)', org: 'a_00000000000000e2', orgKind: 'personal', status: undefined }),
+    // Sign-ins under way (collector 0.4.38): a window open for the Team seat, and the personal plan's reading
+    // stopped by claude.ai's browser check.
+    row({ id: 'm28', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'Studio PC', acct: 'a_00000000000000d1', label: 'both@example.dev', org: 'a_00000000000000e1', orgKind: 'team', count: 0, status: 'window-open', observedAt: at(-4 * MIN) }),
+    row({ id: 'm29', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', acct: 'a_00000000000000d1', label: 'both@example.dev', org: 'a_00000000000000e2', orgKind: 'personal', count: 0, status: 'blocked', observedAt: at(-12 * MIN) }),
     // The Team seat's week written by an older collector before organisations were reported: the Team account
     // has a newer reading of it, so it is not shown.
     row({ id: 'm16', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Example Team', plan: 'Team', usedPercent: 97, resetsAt: at(1 * D), observedAt: at(-2 * D) }),

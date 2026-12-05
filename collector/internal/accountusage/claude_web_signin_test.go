@@ -25,7 +25,7 @@ func TestSignInForChoosesTheProfile(t *testing.T) {
 	hashOf := func(uuid string) string { return "a_" + uuid }
 
 	// A link for a@: a new profile, #1, opened for a@, with a page naming it.
-	p, err := SignInFor(dir, "a@example.com", "", hashOf, now)
+	p, err := SignInFor(dir, "a@example.com", SignInLine{}, hashOf, now)
 	if err != nil || p.Slot != 1 {
 		t.Fatalf("first sign-in: %+v, %v", p, err)
 	}
@@ -39,28 +39,28 @@ func TestSignInForChoosesTheProfile(t *testing.T) {
 	}
 
 	// The same link again: the same profile, not a second empty one.
-	if p, _ = SignInFor(dir, "A@example.com", "", hashOf, now); p.Slot != 1 {
+	if p, _ = SignInFor(dir, "A@example.com", SignInLine{}, hashOf, now); p.Slot != 1 {
 		t.Fatalf("the same account got #%d", p.Slot)
 	}
 	// Another account while #1 was never signed in and its window is
 	// closed: #1 is reused for it.
-	if p, _ = SignInFor(dir, "b@example.com", "", hashOf, now); p.Slot != 1 || readReader(p.Dir).Wanted != "b@example.com" {
+	if p, _ = SignInFor(dir, "b@example.com", SignInLine{}, hashOf, now); p.Slot != 1 || readReader(p.Dir).Wanted != "b@example.com" {
 		t.Fatalf("an unused profile was not reused: #%d", p.Slot)
 	}
 
 	// #1 signed in as a@ (account uuid "u1"): a link by its hash, or by its
 	// email, opens #1; a link for c@ makes #2.
 	writeReader(p.Dir, ClaudeReader{AccountUUID: "u1", Email: "a@example.com", State: ReaderOK, AttemptAt: now, ReadAt: now})
-	if p, _ = SignInFor(dir, "", "a_u1", hashOf, now); p.Slot != 1 {
+	if p, _ = SignInFor(dir, "", SignInLine{Acct: "a_u1"}, hashOf, now); p.Slot != 1 {
 		t.Fatalf("by hash: #%d", p.Slot)
 	}
-	if p, _ = SignInFor(dir, "a@example.com", "", nil, now); p.Slot != 1 {
+	if p, _ = SignInFor(dir, "a@example.com", SignInLine{}, nil, now); p.Slot != 1 {
 		t.Fatalf("by email: #%d", p.Slot)
 	}
 	if r := readReader(p.Dir); r.Wanted != "" || r.AccountUUID != "u1" {
 		t.Fatalf("a signed-in profile's record changed: %+v", r)
 	}
-	if p, _ = SignInFor(dir, "c@example.com", "a_other", hashOf, now); p.Slot != 2 {
+	if p, _ = SignInFor(dir, "c@example.com", SignInLine{Acct: "a_other"}, hashOf, now); p.Slot != 2 {
 		t.Fatalf("a new account got #%d", p.Slot)
 	}
 
@@ -166,7 +166,7 @@ func TestSignInForHidesPasskeysWithoutBluetooth(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 
-	p, err := SignInFor(dir, "a@example.com", "", nil, now)
+	p, err := SignInFor(dir, "a@example.com", SignInLine{}, nil, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,5 +204,63 @@ func waitClosed(t *testing.T, profile string) {
 	}
 	if profileInUse(profile) {
 		t.Fatal("the fake browser still holds the profile")
+	}
+}
+
+func TestSignInForKeepsTheDashboardLine(t *testing.T) {
+	fakeBrowser(t)
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
+	hashOf := func(uuid string) string { return "a_" + uuid }
+	line := SignInLine{Acct: "a_u1", Org: "a_org|o1", Kind: "personal"}
+	p, err := SignInFor(dir, "a@example.com", line, hashOf, now)
+	if err != nil || readReader(p.Dir).For != line {
+		t.Fatalf("the line was not kept: %+v %v", readReader(p.Dir), err)
+	}
+	// The same line again, by its account alone: the same profile.
+	if p, _ = SignInFor(dir, "", SignInLine{Acct: "a_u1"}, hashOf, now); p.Slot != 1 {
+		t.Fatalf("by the line's account: #%d", p.Slot)
+	}
+	// A line from an older dashboard (account only) leaves the kept one.
+	if r := readReader(p.Dir); r.For != line {
+		t.Fatalf("an incomplete line replaced the kept one: %+v", r.For)
+	}
+	// A reading keeps it.
+	r := readReader(p.Dir)
+	r.AccountUUID, r.Orgs, r.State, r.AttemptAt = "u1", []string{"o1"}, ReaderOK, now.Add(time.Minute)
+	writeReader(p.Dir, r)
+	if got := readReader(p.Dir).For; got != line {
+		t.Fatalf("lost: %+v", got)
+	}
+}
+
+func TestSignInStatus(t *testing.T) {
+	now := time.Date(2026, 12, 5, 6, 40, 0, 0, time.UTC)
+	hashOf := func(id string) string { return "a_" + id }
+	line := SignInLine{Acct: "a_u1", Org: "a_org|o1", Kind: "team"}
+	opened, tried := now.Add(-5*time.Minute), now.Add(-10*time.Minute)
+	for _, c := range []struct {
+		name   string
+		p      ClaudeProfile
+		status string
+		at     time.Time
+	}{
+		{"no line", ClaudeProfile{ClaudeReader: ClaudeReader{SignInAt: opened}, InUse: true}, "", time.Time{}},
+		{"window open", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, SignInAt: opened, AttemptAt: tried}, InUse: true}, ReaderWindowOpen, opened},
+		{"window open for an hour", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, SignInAt: now.Add(-time.Hour), AttemptAt: now.Add(-2 * time.Hour)}, InUse: true}, ReaderWindowOpen, now.Truncate(30 * time.Minute)},
+		{"window opened just now", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, SignInAt: now.Add(-5 * time.Second)}}, ReaderWindowOpen, now.Add(-5 * time.Second)},
+		{"closed, not read yet", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, SignInAt: opened, AttemptAt: tried}}, ReaderReading, opened},
+		{"reads the line", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, AccountUUID: "u1", Orgs: []string{"o2", "o1"}, State: ReaderOK, SignInAt: tried, AttemptAt: opened}}, "", time.Time{}},
+		{"reads the account, not the line's organisation", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, AccountUUID: "u1", Orgs: []string{"o2"}, State: ReaderOK, SignInAt: tried, AttemptAt: opened}}, ReaderRemoved, opened},
+		{"the account, signed out", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, AccountUUID: "u1", State: ReaderSignedOut, SignInAt: tried, AttemptAt: opened}}, "", time.Time{}},
+		{"another account", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, AccountUUID: "u2", Orgs: []string{"o1"}, State: ReaderOK, SignInAt: tried, AttemptAt: opened}}, ReaderOtherAccount, opened},
+		{"closed without signing in", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, State: ReaderSignedOut, SignInAt: tried, AttemptAt: opened}}, ReaderNotSignedIn, opened},
+		{"browser check", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, State: "error", Error: `the Claude usage page did not load its usage in time (the page was /settings/usage, "Just a moment...")`, SignInAt: tried, AttemptAt: opened}}, ReaderBlocked, opened},
+		{"another failure", ClaudeProfile{ClaudeReader: ClaudeReader{For: line, State: "error", Error: "the browser did not start in time", SignInAt: tried, AttemptAt: opened}}, ReaderFailed, opened},
+	} {
+		status, at, ok := c.p.SignInStatus(hashOf, now)
+		if status != c.status || ok != (c.status != "") || !at.Equal(c.at) {
+			t.Errorf("%s: %q %v %v", c.name, status, at, ok)
+		}
 	}
 }

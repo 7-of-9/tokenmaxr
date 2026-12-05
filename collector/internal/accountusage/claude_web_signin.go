@@ -52,7 +52,9 @@ const signInHTML = `<!DOCTYPE html>
   .email { color: #f5b25c; user-select: all; overflow-wrap: anywhere; }
   #copy { font: inherit; font-size: 14px; vertical-align: middle; margin-left: 6px; padding: 4px 12px; border-radius: 6px; border: 1px solid #3a3f47; background: #1f232a; color: #e8e6e1; cursor: pointer; }
   #copy:hover { border-color: #f5b25c; }
-  .go { display: inline-block; margin: 8px 0 30px; padding: 14px 26px; border-radius: 10px; background: #d97757; color: #fff; font-weight: 650; text-decoration: none; font-size: 18px; }
+  .go { display: inline-block; margin: 8px 0 18px; padding: 14px 26px; border-radius: 10px; background: #d97757; color: #fff; font-weight: 650; text-decoration: none; font-size: 18px; }
+  .then { margin: 0 0 30px; padding: 14px 18px; border: 1px solid #f5b25c; border-radius: 10px; background: #221d16; }
+  .then p { margin: 0; }
   .go:hover { background: #e2886a; }
   h2 { font-size: 18px; margin: 26px 0 8px; }
   ol { padding-left: 22px; margin: 0; }
@@ -67,15 +69,16 @@ const signInHTML = `<!DOCTYPE html>
 <main>
   <div class="tag">tokenmaxr · Claude sign-in #{{SLOT}}</div>
   <h1>Sign in to Claude as {{WHO}}</h1>
-  <a class="go" href="{{LOGIN}}">Open the Claude sign-in page</a>
+  <a class="go" href="{{LOGIN}}" target="_blank" rel="noreferrer">Open the Claude sign-in page</a>
+  <div class="then"><p><strong>Then close this whole window</strong>, with all its tabs, once claude.ai shows your chats. The collector reads the account only after this window is closed, within a minute; until then the dashboard says the sign-in window is open.</p></div>
   <h2>This window has no saved passwords</h2>
   <p>It is a Chrome profile of the collector's own, kept apart from your everyday Chrome, which no program may read out of sight. Two ways in without a saved password:</p>
   <ol>
     <li><strong>Continue with email.</strong> Claude sends a sign-in code to {{CODE_TO}}: type the code here. If the email has only a link, copy the link and paste it into this window's address bar: opened in your everyday browser, it would sign that browser in instead.</li>
     <li><strong>Continue with Google.</strong> If Chrome offers no saved password, first sign in to Chrome with the round profile button at the top right of this window: your saved passwords come with it.</li>
   </ol>{{PASSKEYS}}
-  <h2>Then close this window</h2>
-  <p>The collector reads this account's limit resets within a minute, then about once an hour, with no window. It clicks nothing and never uses a reset.</p>
+  <h2>After that</h2>
+  <p>The collector reads this account's limit resets about once an hour, with no window. It clicks nothing and never uses a reset.</p>
   <p class="note">You sign in once. If Claude signs this window out, the dashboard shows "sign in again" on the account, and its button opens this page again.</p>
 </main>
 <script>

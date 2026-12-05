@@ -291,20 +291,37 @@ const SIGN_IN_LINKS = typeof navigator !== 'undefined' && /Windows/i.test(naviga
 function ReaderNote({ account }: { account: Account }) {
   if (account.provider !== 'anthropic' || !account.email || account.readers.some(r => r.state === 'ok')) return null
   const who = account.email
-  const signedOut = account.readers.filter(r => r.state === 'signed-out')
-  const latest = account.readers.reduce((at, r) => Math.max(at, r.at), 0)
-  const [text, why] = account.readers.length === 0
-    ? ['sign in', `No collector reads this account's limit resets from claude.ai yet.`]
-    : signedOut.length
-      ? ['sign in again', `${signedOut.map(r => r.machine).join(', ')}: signed out of claude.ai as ${who}.`]
-      : [`not read since ${DAY_MONTH.format(new Date(latest))}`, `Last read on ${account.readers.map(r => r.machine).join(', ')} at ${READ_AT.format(new Date(latest))}: is its collector running?`]
-  const warn = account.readers.length ? ' is-warn' : ''
-  if (!SIGN_IN_LINKS) {
-    const tip = `${why} On a computer with tokenmaxr, run \`tokenmaxr claude-web add ${who}\` and sign in as ${who} in the window it opens.`
-    return <span className={`limits-reader${warn}`} title={tip} role="note" aria-label={tip}>{text}</span>
+  // The machines in the state that says most (readers come sorted by it), and when they last said so.
+  const first = account.readers[0]
+  const same = first ? account.readers.filter(r => r.state === first.state) : []
+  const on = same.map(r => r.machine).join(', ')
+  const when = READ_AT.format(new Date(same.reduce((at, r) => Math.max(at, r.at), 0)))
+  const again = 'The collector tries again every 10 minutes.'
+  // [text, why, a sign-in click helps, amber]
+  const [text, why, click, warn]: [string, string, boolean, boolean] = !first
+    ? ['sign in', `No collector reads this account's limit resets from claude.ai yet.`, true, false]
+    : first.state === 'window-open'
+      ? [`sign-in window open on ${on}`, `A sign-in window for ${who} is open on ${on}. Sign in to claude.ai there, then close that whole window: the collector reads the account only after it is closed, within a minute.`, true, false]
+      : first.state === 'reading'
+        ? [`reading on ${on}…`, `The sign-in window on ${on} was closed; the collector reads the account within a minute.`, false, false]
+        : first.state === 'wrong-account'
+          ? [`other account on ${on}`, `The sign-in window on ${on} was signed in to another Claude account, not ${who}. Sign out of claude.ai there and sign in as ${who}.`, true, true]
+          : first.state === 'blocked'
+            ? [`blocked by claude.ai on ${on}`, `At ${when} claude.ai answered the reading on ${on} with its "Just a moment" browser check instead of the usage page. ${again} Opening the window, letting claude.ai show your chats there and closing it again may let the next reading through.`, true, true]
+            : first.state === 'error'
+              ? [`reading failed on ${on}`, `The reading on ${on} failed at ${when}. ${again} \`tokenmaxr claude-web list\` on ${on} says why.`, true, true]
+              : first.state === 'not-signed-in'
+                ? [`not signed in on ${on}`, `The sign-in window on ${on} was closed before claude.ai was signed in as ${who}.`, true, true]
+                : first.state === 'signed-out'
+                  ? ['sign in again', `${on}: signed out of claude.ai as ${who}.`, true, true]
+                  : [`not read since ${DAY_MONTH.format(new Date(first.at))}`, `Last read on ${on} at ${READ_AT.format(new Date(first.at))}: is its collector running?`, true, true]
+  const tone = warn ? ' is-warn' : ''
+  if (!click || !SIGN_IN_LINKS) {
+    const tip = click ? `${why} On a computer with tokenmaxr, run \`tokenmaxr claude-web add ${who}\` and sign in as ${who} in the window it opens.` : why
+    return <span className={`limits-reader${tone}`} title={tip} role="note" aria-label={tip}>{text}</span>
   }
-  const tip = `${why} Click to sign in to claude.ai as ${who} once, in a Chrome window that tokenmaxr (0.4.35 or later) opens on this computer; it then reads this account's limit resets every hour. Chrome asks before it opens tokenmaxr.`
-  return <a className={`limits-reader is-link${warn}`} href={signInLink(account)} title={tip} aria-label={tip}>{text}</a>
+  const tip = `${why} Click to sign in to claude.ai as ${who} in a Chrome window that tokenmaxr (0.4.35 or later) opens on this computer (a window already open comes to the front); it then reads this account's limit resets every hour. Chrome asks before it opens tokenmaxr.`
+  return <a className={`limits-reader is-link${tone}`} href={signInLink(account)} title={tip} aria-label={tip}>{text}</a>
 }
 
 function ResetsTag({ account, now }: { account: Account; now: number }) {
@@ -323,7 +340,7 @@ function ResetsTag({ account, now }: { account: Account; now: number }) {
     atLeast ? `at least ${count} limit reset${count === 1 ? '' : 's'} available` : `${count} limit reset${count === 1 ? '' : 's'} available`,
     kinds,
     page ? `opens ${page.site}: be signed in there as ${account.email || 'this account'} to use one` : '',
-    account.readers.length ? `read from claude.ai on ${account.readers.map(r => `${r.machine} ${READ_AT.format(new Date(r.at))}`).join(', ')}` : '',
+    account.readers.some(r => r.state === 'ok') ? `read from claude.ai on ${account.readers.filter(r => r.state === 'ok').map(r => `${r.machine} ${READ_AT.format(new Date(r.at))}`).join(', ')}` : '',
   ].filter(Boolean).join(' · ')
   const soon = first !== null && first - now < 2 * 86_400_000 ? ' is-soon' : ''
   // Each kind by name when the source names them ("2 Fable · 1 Weekly", "2 Full resets"); else the count alone.

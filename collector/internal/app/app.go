@@ -199,11 +199,12 @@ func (a *App) envFor(k []byte, cfg *store.Config, st *store.State, h homes.Home,
 	key := h.Key()
 	codexQuota := ""
 	accountQuotas := ""
-	claudeSite := ""
+	claudeSite, claudeBrowser := "", ""
 	if h.Kind == homes.KindOS {
 		codexQuota = paths.CodexQuota(a.Home)
 		accountQuotas = filepath.Join(paths.Quota(a.Home), "accounts")
 		claudeSite = paths.ClaudeSite(a.Home)
+		claudeBrowser = paths.Browser(a.Home)
 	}
 	return &sources.Env{
 		Home:          h.Path,
@@ -211,6 +212,7 @@ func (a *App) envFor(k []byte, cfg *store.Config, st *store.State, h homes.Home,
 		CodexQuota:    codexQuota,
 		AccountQuotas: accountQuotas,
 		ClaudeSite:    claudeSite,
+		ClaudeBrowser: claudeBrowser,
 		Machine:       cfg.MachineLabel,
 		Attribute: func(provider string, ts time.Time, sessionID string, hint sources.Hint) (string, string) {
 			return accounts.Resolve(st.Accounts, ix, key, provider, ts, sessionID, hint)

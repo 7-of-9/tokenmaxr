@@ -13,22 +13,29 @@ func TestParseSignInLink(t *testing.T) {
 	for _, c := range []struct {
 		link, email, acct string
 		ok                bool
+		org, kind         string
 	}{
-		{"tokenmaxr://claude-sign-in?email=dom%40example.com&acct=a_0123456789abcdef", "dom@example.com", "a_0123456789abcdef", true},
-		{"tokenmaxr://claude-sign-in/?email=dom@example.com", "dom@example.com", "", true},
-		{"TOKENMAXR://Claude-Sign-In?acct=a_0123456789abcdef", "", "a_0123456789abcdef", true},
-		{"tokenmaxr://claude-sign-in", "", "", false},
-		{"tokenmaxr://claude-sign-in?email=not-an-email", "", "", false},
-		{"tokenmaxr://claude-sign-in?email=a%22b@example.com", "", "", false},
-		{"tokenmaxr://claude-sign-in?email=a@example.com&acct=A%20B", "", "", false},
-		{"tokenmaxr://other?email=a@example.com", "", "", false},
-		{"tokenmaxr://claude-sign-in/x?email=a@example.com", "", "", false},
-		{"https://claude-sign-in?email=a@example.com", "", "", false},
-		{"tokenmaxr://claude-sign-in?email=" + strings.Repeat("a", 1100) + "@example.com", "", "", false},
+		{"tokenmaxr://claude-sign-in?email=dom%40example.com&acct=a_0123456789abcdef", "dom@example.com", "a_0123456789abcdef", true, "", ""},
+		{"tokenmaxr://claude-sign-in?email=dom%40example.com&acct=a_01&org=a_02&kind=team", "dom@example.com", "a_01", true, "a_02", "team"},
+		{"tokenmaxr://claude-sign-in?email=dom%40example.com&acct=a_01&org=a_02", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in?email=dom%40example.com&acct=a_01&kind=team", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in?email=dom%40example.com&acct=a_01&org=a_02&kind=club", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in?email=dom%40example.com&org=a_02&kind=team", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in?acct=a_01&org=A%20B&kind=personal", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in/?email=dom@example.com", "dom@example.com", "", true, "", ""},
+		{"TOKENMAXR://Claude-Sign-In?acct=a_0123456789abcdef", "", "a_0123456789abcdef", true, "", ""},
+		{"tokenmaxr://claude-sign-in", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in?email=not-an-email", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in?email=a%22b@example.com", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in?email=a@example.com&acct=A%20B", "", "", false, "", ""},
+		{"tokenmaxr://other?email=a@example.com", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in/x?email=a@example.com", "", "", false, "", ""},
+		{"https://claude-sign-in?email=a@example.com", "", "", false, "", ""},
+		{"tokenmaxr://claude-sign-in?email=" + strings.Repeat("a", 1100) + "@example.com", "", "", false, "", ""},
 	} {
-		email, acct, err := ParseSignInLink(c.link)
-		if (err == nil) != c.ok || email != c.email || acct != c.acct {
-			t.Errorf("%.60s: %q %q %v", c.link, email, acct, err)
+		email, line, err := ParseSignInLink(c.link)
+		if (err == nil) != c.ok || email != c.email || line.Acct != c.acct || line.Org != c.org || line.Kind != c.kind {
+			t.Errorf("%.60s: %q %+v %v", c.link, email, line, err)
 		}
 	}
 }

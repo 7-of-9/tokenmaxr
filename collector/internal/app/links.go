@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
 	"github.com/7-of-9/tokenmaxr/collector/internal/buildinfo"
 	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
 	"github.com/7-of-9/tokenmaxr/collector/internal/tray"
@@ -105,40 +106,44 @@ var (
 	errBadLink = errors.New("this is not a " + buildinfo.Product + " sign-in link")
 	linkEmail  = regexp.MustCompile(`^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}$`)
 	linkAcct   = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+	linkKinds  = map[string]bool{"personal": true, "team": true, "enterprise": true}
 )
 
 // ParseSignInLink reads a dashboard sign-in link: the account's email and
-// its fleet hash, either of which may be absent (not both).
-func ParseSignInLink(raw string) (email, acct string, err error) {
+// the line it is on (its account's fleet hash, and since collector 0.4.38
+// its organisation's hash and kind, org and kind, both or neither). The
+// email or the account may be absent (not both).
+func ParseSignInLink(raw string) (email string, line accountusage.SignInLine, err error) {
 	raw = strings.TrimSpace(raw)
 	if len(raw) > 1024 {
-		return "", "", errBadLink
+		return "", line, errBadLink
 	}
 	u, err := url.Parse(raw)
 	if err != nil || !strings.EqualFold(u.Scheme, LinkScheme) || !strings.EqualFold(u.Host, signInLink) || (u.Path != "" && u.Path != "/") {
-		return "", "", errBadLink
+		return "", line, errBadLink
 	}
 	q := u.Query()
-	email, acct = strings.TrimSpace(q.Get("email")), strings.TrimSpace(q.Get("acct"))
-	if email != "" && (len(email) > 254 || !linkEmail.MatchString(email)) {
-		return "", "", errBadLink
+	email = strings.TrimSpace(q.Get("email"))
+	line = accountusage.SignInLine{Acct: strings.TrimSpace(q.Get("acct")), Org: strings.TrimSpace(q.Get("org")), Kind: strings.TrimSpace(q.Get("kind"))}
+	switch {
+	case email != "" && (len(email) > 254 || !linkEmail.MatchString(email)),
+		line.Acct != "" && !linkAcct.MatchString(line.Acct),
+		line.Org != "" && (line.Acct == "" || !linkAcct.MatchString(line.Org)),
+		(line.Org == "") != (line.Kind == ""),
+		line.Kind != "" && !linkKinds[line.Kind],
+		email == "" && line.Acct == "":
+		return "", accountusage.SignInLine{}, errBadLink
 	}
-	if acct != "" && !linkAcct.MatchString(acct) {
-		return "", "", errBadLink
-	}
-	if email == "" && acct == "" {
-		return "", "", errBadLink
-	}
-	return email, acct, nil
+	return email, line, nil
 }
 
 // OpenLink handles a link the system handed over (`open-link`): a sign-in
 // link opens the sign-in window for that Claude account. The log never
 // holds the email.
 func (a *App) OpenLink(raw string) error {
-	email, acct, err := ParseSignInLink(raw)
+	email, line, err := ParseSignInLink(raw)
 	if err != nil {
 		return err
 	}
-	return a.signInClaude(email, acct, "a dashboard link")
+	return a.signInClaude(email, line, "a dashboard link")
 }

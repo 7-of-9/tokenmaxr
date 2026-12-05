@@ -579,3 +579,23 @@ console.log('limits.test.ts: ok')
   assert.equal(signInLink({ email: 'dom+x@example.com', acct: 'a_0123456789abcdef' }), 'tokenmaxr://claude-sign-in?email=dom%2Bx%40example.com&acct=a_0123456789abcdef')
   assert.equal(signInLink({ email: '', acct: 'a_1' }), 'tokenmaxr://claude-sign-in?acct=a_1')
 }
+
+// A sign-in under way on a machine (collector 0.4.38) is a reader that does not read yet: how it stands, the one that
+// says most first; a reading on any machine still wins; a status no collector sends yet counts as a failure.
+{
+  const claude = { provider: 'anthropic', source: 'claude-code', acct: 'a_' + '5'.repeat(16), acctQ: 'recorded', label: 'way@example.com', org: 'o_1', orgKind: 'personal', observedAt: iso(-H) } as const
+  const reader = { ...claude, window: 'resets', scope: 'reader', count: 0 }
+  const line = (...readers: Partial<LimitRow>[]) => buildAccounts([
+    { ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) },
+    ...readers.map((r, i) => ({ ...reader, id: String(i).repeat(32), ...r })),
+  ] as LimitRow[], NOW)
+  const [open] = line({ detail: 'STUDIO', status: 'window-open', observedAt: iso(-10 * 60_000) }, { detail: 'MINI', status: 'blocked', observedAt: iso(-H) }, { detail: 'TOWER', status: 'something-new', observedAt: iso(-H) })
+  assert.equal(buildAccounts([{ ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) }], NOW).length, 1)
+  assert.deepEqual(open.readers.map((r) => [r.machine, r.state]), [['STUDIO', 'window-open'], ['MINI', 'blocked'], ['TOWER', 'error']])
+  const [read] = line({ detail: 'STUDIO', status: 'blocked' }, { detail: 'MINI', status: 'ok' })
+  assert.deepEqual(read.readers.map((r) => r.state), ['ok', 'blocked'])
+  const [quiet] = line({ detail: 'STUDIO', status: 'window-open', observedAt: iso(-4 * H) })
+  assert.deepEqual(quiet.readers.map((r) => r.state), ['stale'])
+  // The button names the line, so the machine reports on it.
+  assert.equal(signInLink(open), `tokenmaxr://claude-sign-in?email=way%40example.com&acct=${claude.acct}&org=o_1&kind=personal`)
+}

@@ -1,12 +1,14 @@
 package limits
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
 	"github.com/7-of-9/tokenmaxr/collector/internal/model"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources"
 )
@@ -445,5 +447,59 @@ func TestClaudeSiteResets(t *testing.T) {
 	}
 	if mine := rows["a_acct-1/Weekly"]; mine.Label == "Other@Example.com" {
 		t.Fatalf("the login's row took the website's spelling of the email: %+v", mine)
+	}
+}
+
+// A sign-in started from the dashboard that reads nothing yet says, on the
+// dashboard's line, how it stands, with the id the reading will have.
+func TestSignInRows(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	hash := func(p, id string) string { return "a_" + id }
+	home, site, browser := t.TempDir(), t.TempDir(), t.TempDir()
+	profile := func(name string, r accountusage.ClaudeReader) {
+		t.Helper()
+		dir := filepath.Join(browser, name)
+		os.MkdirAll(dir, 0o700)
+		os.WriteFile(filepath.Join(dir, "tokenmaxr-browser.txt"), []byte("chrome.exe\n"), 0o600)
+		b, _ := json.Marshal(r)
+		if err := os.WriteFile(filepath.Join(dir, "tokenmaxr-reader.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := accountusage.SignInLine{Acct: "a_acct-9", Org: "a_org|org-9", Kind: "personal"}
+	// #1 was opened for a line and stopped by the browser check; #3 was
+	// opened for the same line before it: #1, the later, speaks.
+	profile("claude", accountusage.ClaudeReader{For: check, Wanted: "x@example.com", State: "error",
+		Error:    `the Claude usage page did not load its usage in time (the page was /settings/usage, "Just a moment...")`,
+		SignInAt: now.Add(-5 * time.Minute), AttemptAt: now.Add(-time.Minute)})
+	profile("claude-3", accountusage.ClaudeReader{For: check, State: accountusage.ReaderSignedOut,
+		SignInAt: now.Add(-50 * time.Minute), AttemptAt: now.Add(-40 * time.Minute)})
+	// #2 was opened for a line a reading here already speaks for.
+	read := accountusage.SignInLine{Acct: "a_acct-2", Org: "a_org|org-2", Kind: "team"}
+	profile("claude-2", accountusage.ClaudeReader{For: read, SignInAt: now.Add(-5 * time.Minute), AttemptAt: now.Add(-10 * time.Minute)})
+	reading := fmt.Sprintf(`{"schema":1,"accountUuid":"acct-2","organizationUuid":"org-2","observedAt":%q,"resets":[{"kind":"Weekly","count":1}]}`, now.Add(-2*time.Minute).Format(time.RFC3339))
+	os.WriteFile(filepath.Join(site, "two.json"), []byte(reading), 0o600)
+
+	var readers []model.LimitSnapshot
+	for _, r := range Collect(&sources.Env{Home: home, HashID: hash, ClaudeSite: site, ClaudeBrowser: browser, Machine: "Studio PC"}) {
+		if r.Window == "resets" && r.Scope == ReaderScope {
+			readers = append(readers, r)
+		}
+	}
+	if len(readers) != 2 {
+		t.Fatalf("reader rows: %+v", readers)
+	}
+	got := map[string]model.LimitSnapshot{}
+	for _, r := range readers {
+		got[r.Acct] = r
+	}
+	if r := got["a_acct-2"]; r.Status != "ok" {
+		t.Fatalf("the reading's own row: %+v", r)
+	}
+	r := got["a_acct-9"]
+	want := orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, "a_acct-9", "a_org|org-9", "resets", ReaderScope+"|Studio PC")
+	if r.ID != want || r.Status != accountusage.ReaderBlocked || r.Org != check.Org || r.OrgKind != "personal" || r.Label != "x@example.com" ||
+		r.Detail != "Studio PC" || r.Count == nil || *r.Count != 0 || !r.ObservedAt.Equal(now.Add(-time.Minute)) {
+		t.Fatalf("the sign-in's row: %+v", r)
 	}
 }

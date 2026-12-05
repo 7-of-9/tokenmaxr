@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
 	"github.com/7-of-9/tokenmaxr/collector/internal/store"
 	"github.com/7-of-9/tokenmaxr/collector/internal/tray"
 )
@@ -132,7 +133,7 @@ func (d *Desktop) webAct(act tray.Action) bool {
 		return true
 	}
 	msg := ""
-	if err := d.a.signInClaude(acc.Email, acc.Acct, "the app's window"); err != nil {
+	if err := d.a.signInClaude(acc.Email, accountusage.SignInLine{Acct: acc.Acct}, "the app's window"); err != nil {
 		msg = "The sign-in window did not open: " + err.Error()
 		d.a.Log.Printf("app: claude sign-in: %v", err)
 	}

@@ -198,6 +198,27 @@ type webProfile struct {
 	// Read: it has read the account's page at least once. Opening: its
 	// sign-in window is open.
 	Read, Opening bool
+	// For is the account of the dashboard line its window was opened from,
+	// and Status how that sign-in stands while it does not read the line
+	// (accountusage.SignInStatus; "" when there is nothing to say).
+	For, Status string
+}
+
+// readerRank orders a machine's reader states for an account, the one that
+// says most about it first: read, a window open, being read, then the
+// troubles, signed out, removed.
+var readerRank = map[string]int{
+	accountusage.ReaderOK: 0, accountusage.ReaderWindowOpen: 1, accountusage.ReaderReading: 2,
+	accountusage.ReaderOtherAccount: 3, accountusage.ReaderBlocked: 4, accountusage.ReaderFailed: 5,
+	accountusage.ReaderNotSignedIn: 6, accountusage.ReaderSignedOut: 7, accountusage.ReaderRemoved: 8,
+}
+
+// troubleWords is a trouble's reason as an account row says it.
+var troubleWords = map[string]string{
+	accountusage.ReaderOtherAccount: "other account signed in",
+	accountusage.ReaderBlocked:      "blocked by claude.ai",
+	accountusage.ReaderFailed:       "reading failed",
+	accountusage.ReaderNotSignedIn:  "not signed in",
 }
 
 // webAccounts lists the fleet's Claude accounts: owners are the fleet's
@@ -222,6 +243,23 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 		}
 		return a
 	}
+	// put keeps, per machine, the state that says most (readerRank; a
+	// state no collector sends yet counts as a failed reading), the newest
+	// of equals; another machine's row older than fleetReaderStale is left
+	// out.
+	put := func(a *account, machine, state string, at time.Time) {
+		if machine != tray.WebHere && now.Sub(at) > fleetReaderStale {
+			return
+		}
+		rank, ok := readerRank[state]
+		if !ok {
+			state, rank = accountusage.ReaderFailed, readerRank[accountusage.ReaderFailed]
+		}
+		if held, ok := a.readers[machine]; ok && (readerRank[held.state] < rank || readerRank[held.state] == rank && !at.After(held.at)) {
+			return
+		}
+		a.readers[machine] = reader{state: state, at: at}
+	}
 	here = strings.TrimSpace(here)
 	for _, o := range owners {
 		for _, r := range o.Rows {
@@ -243,9 +281,7 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 				continue // this machine's own are its profiles
 			}
 			at, _ := time.Parse(time.RFC3339, r.ObservedAt)
-			if held, ok := a.readers[machine]; !ok || at.After(held.at) {
-				a.readers[machine] = reader{state: r.Status, at: at}
-			}
+			put(a, machine, r.Status, at)
 		}
 	}
 	opening := map[string]bool{} // by lower-case email
@@ -256,6 +292,9 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 					opening[strings.ToLower(e)] = true
 				}
 			}
+		}
+		if p.For != "" && p.Status != "" && p.Status != accountusage.ReaderRemoved {
+			put(get(p.For), tray.WebHere, p.Status, now)
 		}
 		if p.Acct == "" {
 			continue
@@ -273,7 +312,7 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 				state = accountusage.ReaderOK
 			}
 		}
-		a.readers[tray.WebHere] = reader{state: state, at: now}
+		put(a, tray.WebHere, state, now)
 	}
 	out := make([]webAccount, 0, len(accts))
 	for acct, a := range accts {
@@ -285,15 +324,26 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 		if w.Name == "" {
 			w.Name = "account " + strings.TrimPrefix(acct, "a_")[:min(8, len(strings.TrimPrefix(acct, "a_")))]
 		}
-		var in, lapsed []string
+		var in, open, reading, lapsed []string
+		trouble, why := []string(nil), ""
 		for _, m := range slices.Sorted(maps.Keys(a.readers)) {
 			r := a.readers[m]
-			switch {
-			case r.state == accountusage.ReaderRemoved, now.Sub(r.at) > fleetReaderStale:
-			case r.state == accountusage.ReaderSignedOut:
+			switch r.state {
+			case accountusage.ReaderRemoved:
+			case accountusage.ReaderOK:
+				in = append(in, m)
+			case accountusage.ReaderWindowOpen:
+				open = append(open, m)
+			case accountusage.ReaderReading:
+				reading = append(reading, m)
+			case accountusage.ReaderSignedOut:
 				lapsed = append(lapsed, m)
 			default:
-				in = append(in, m)
+				// The machines that share the first trouble's reason.
+				if w := troubleWords[r.state]; why == "" || w == why {
+					why = w
+					trouble = append(trouble, m)
+				}
 			}
 		}
 		hereFirst := func(ms []string) []string {
@@ -307,6 +357,12 @@ func webAccounts(owners []fleetOwner, profiles []webProfile, labels map[string]s
 			w.State, w.Where = tray.WebSignedIn, hereFirst(in)
 		case a.email != "" && opening[strings.ToLower(a.email)]:
 			w.State = tray.WebOpening
+		case len(open) > 0:
+			w.State, w.Where = tray.WebOpening, hereFirst(open)
+		case len(reading) > 0:
+			w.State, w.Where = tray.WebReading, hereFirst(reading)
+		case len(trouble) > 0:
+			w.State, w.Where, w.Why = tray.WebTrouble, hereFirst(trouble), why
 		case len(lapsed) > 0:
 			w.State, w.Where = tray.WebSignedOut, hereFirst(lapsed)
 		default:
@@ -339,6 +395,7 @@ func (a *App) claudeWebAccounts(cfg *store.Config, sec store.Secrets, owners []f
 		return nil
 	}
 	now := a.Now()
+	hashOf := func(id string) string { return model.AccountHash(k, model.ProviderAnthropic, id) }
 	var profiles []webProfile
 	for _, p := range accountusage.ClaudeProfiles(paths.Browser(a.Home)) {
 		wp := webProfile{Email: p.Email, Wanted: p.Wanted, State: p.State, Read: !p.ReadAt.IsZero(),
@@ -347,7 +404,10 @@ func (a *App) claudeWebAccounts(cfg *store.Config, sec store.Secrets, owners []f
 			// to take the profile, so a window just opened counts.
 			Opening: p.SignInAt.After(p.AttemptAt) && (p.InUse || now.Sub(p.SignInAt) < webOpeningGrace)}
 		if p.AccountUUID != "" {
-			wp.Acct = model.AccountHash(k, model.ProviderAnthropic, p.AccountUUID)
+			wp.Acct = hashOf(p.AccountUUID)
+		}
+		if status, _, ok := p.SignInStatus(hashOf, now); ok {
+			wp.For, wp.Status = p.For.Acct, status
 		}
 		profiles = append(profiles, wp)
 	}
@@ -356,15 +416,16 @@ func (a *App) claudeWebAccounts(cfg *store.Config, sec store.Secrets, owners []f
 
 // signInClaude opens the sign-in window for a Claude account here: the
 // profile that reads it already, else one never signed in, else a new one
-// (accountusage.SignInFor). The log never holds the email.
-func (a *App) signInClaude(email, acct, from string) error {
+// (accountusage.SignInFor). line is the dashboard line it is for (its
+// account alone from the app's own rows). The log never holds the email.
+func (a *App) signInClaude(email string, line accountusage.SignInLine, from string) error {
 	var hashOf func(string) string
 	if sec, err := store.LoadSecrets(a.Home); err == nil {
 		if k := sec.Key(); len(k) > 0 {
 			hashOf = func(uuid string) string { return model.AccountHash(k, model.ProviderAnthropic, uuid) }
 		}
 	}
-	p, err := accountusage.SignInFor(paths.Browser(a.Home), email, acct, hashOf, a.Now())
+	p, err := accountusage.SignInFor(paths.Browser(a.Home), email, line, hashOf, a.Now())
 	if err != nil {
 		return err
 	}

@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -712,6 +714,8 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 	}
 	now := time.Now().UTC()
 	machine := strings.TrimSpace(env.Machine)
+	// The lines a reading here speaks for.
+	read := map[string]bool{}
 	for _, r := range accountusage.ReadClaudeWeb(env.ClaudeSite) {
 		seen := r.LastSeen()
 		if seen.After(now.Add(2*time.Minute)) || now.Sub(seen) > claudeSiteKeep {
@@ -721,6 +725,9 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 		org := env.HashID(model.ProviderAnthropic, "org|"+r.OrgUUID)
 		if acct == "" || org == "" {
 			continue
+		}
+		if r.Reader != accountusage.ReaderRemoved {
+			read[acct+"|"+org] = true
 		}
 		// The signed-in login's rows are labelled with its own email later
 		// (applyAccounts); another account's carry the website's.
@@ -769,7 +776,48 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 			rows = append(rows, x)
 		}
 	}
-	return rows
+	return append(rows, signInRows(env, read, machine, now)...)
+}
+
+// signInRows are the reader rows of sign-ins started from the dashboard
+// that do not read their line yet (accountusage.SignInStatus): on the line
+// the button was on, with the id this machine's reading of it will have,
+// so the reading replaces it. read are the lines this machine's readings
+// speak for. One row per line: the profile whose window was opened last.
+func signInRows(env *sources.Env, read map[string]bool, machine string, now time.Time) []model.LimitSnapshot {
+	if env.ClaudeBrowser == "" {
+		return nil
+	}
+	hashOf := func(id string) string { return env.HashID(model.ProviderAnthropic, id) }
+	type pending struct {
+		p      accountusage.ClaudeProfile
+		status string
+		at     time.Time
+	}
+	lines := map[string]pending{}
+	for _, p := range accountusage.ClaudeProfiles(env.ClaudeBrowser) {
+		status, at, ok := p.SignInStatus(hashOf, now)
+		key := p.For.Acct + "|" + p.For.Org
+		if !ok || read[key] || (!p.InUse && now.Sub(at) > claudeSiteKeep) {
+			continue
+		}
+		if held, ok := lines[key]; ok && !p.SignInAt.After(held.p.SignInAt) {
+			continue
+		}
+		lines[key] = pending{p, status, at}
+	}
+	var out []model.LimitSnapshot
+	for _, key := range slices.Sorted(maps.Keys(lines)) {
+		l := lines[key]
+		zero := 0
+		out = append(out, model.LimitSnapshot{
+			ID:       orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, l.p.For.Acct, l.p.For.Org, "resets", ReaderScope+"|"+machine),
+			Provider: model.ProviderAnthropic, Source: model.SourceClaudeCode, Acct: l.p.For.Acct, AcctQ: model.AcctRecorded,
+			Label: emailOf(l.p.Wanted), Window: "resets", Scope: ReaderScope, Org: l.p.For.Org, OrgKind: l.p.For.Kind,
+			Detail: sanitize(machine), Status: l.status, Count: &zero, ObservedAt: l.at.UTC(),
+		})
+	}
+	return out
 }
 
 // --- Codex: newest rate_limits in each rollout ---

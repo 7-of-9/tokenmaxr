@@ -24,8 +24,15 @@ const (
 	// WebSignedOut: it was read on the machines in Where and their sign-in
 	// has lapsed.
 	WebSignedOut
-	// WebOpening: a sign-in window for it is open on this machine.
+	// WebOpening: a sign-in window for it is open on the machines in Where
+	// (this one when Where is empty).
 	WebOpening
+	// WebReading: a sign-in window for it was closed on the machines in
+	// Where, which are about to read it.
+	WebReading
+	// WebTrouble: a sign-in for it on the machines in Where has not read
+	// it, for the reason in Why ("blocked by claude.ai", ...).
+	WebTrouble
 )
 
 // WebHere names this machine among the machines of an account's Where.
@@ -38,6 +45,8 @@ type WebAccount struct {
 	State WebState
 	// Where are the machines State is about, this one as WebHere and first.
 	Where []string
+	// Why is WebTrouble's reason, in a few words.
+	Why string
 }
 
 // WebSection is the section as the app knows it.
@@ -66,7 +75,9 @@ func (a WebAccount) CanSignIn() bool { return a.State != WebSignedIn }
 
 // Says is the account's state in a few words: "signed in here",
 // "signed in on MINI", "signed in here and on MINI", "sign in here",
-// "signed out on MINI · sign in here", "sign-in window open".
+// "signed out on MINI · sign in here", "sign-in window open",
+// "sign-in window open on MINI", "being read on MINI", "blocked by
+// claude.ai on MINI".
 func (a WebAccount) Says() string {
 	here, others := false, []string(nil)
 	for _, w := range a.Where {
@@ -95,7 +106,16 @@ func (a WebAccount) Says() string {
 		}
 		return where("signed out") + " · " + webSignInHere
 	case WebOpening:
-		return "sign-in window open"
+		if on == "" {
+			return "sign-in window open"
+		}
+		return where("sign-in window open")
+	case WebReading:
+		return where("being read")
+	case WebTrouble:
+		if a.Why != "" {
+			return where(a.Why)
+		}
 	}
 	return webSignInHere
 }
@@ -117,7 +137,7 @@ func (a WebAccount) tone() Tone {
 	switch a.State {
 	case WebSignedIn:
 		return ToneOK
-	case WebOpening:
+	case WebOpening, WebReading:
 		return ToneBusy
 	}
 	return ToneWarn

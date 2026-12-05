@@ -61,7 +61,26 @@ type ClaudeReader struct {
 	// SignInAt is when a sign-in window was last opened: the profile is
 	// read as soon as that window is closed.
 	SignInAt time.Time `json:"signInAt,omitzero"`
+	// For is the dashboard line the last sign-in window was opened from
+	// (its button names it): until this profile reads that account and
+	// organisation, the machine reports how the sign-in stands on that line
+	// (SignInStatus). Kept after a reading, so a line the reading did not
+	// cover is told so.
+	For SignInLine `json:"for,omitzero"`
 }
+
+// SignInLine is a dashboard line: the account and organisation as the fleet
+// hashes them, and the organisation's kind ("personal", "team",
+// "enterprise").
+type SignInLine struct {
+	Acct string `json:"acct,omitempty"`
+	Org  string `json:"org,omitempty"`
+	Kind string `json:"kind,omitempty"`
+}
+
+// Complete reports whether l names a whole line (a link from an older
+// dashboard names the account only).
+func (l SignInLine) Complete() bool { return l.Acct != "" && l.Org != "" && l.Kind != "" }
 
 // ClaudeProfile is one of the collector's Claude browser profiles.
 type ClaudeProfile struct {
@@ -121,20 +140,21 @@ func ClaudeProfileFor(browserDir string, slot int) (ClaudeProfile, error) {
 // passkeys asks for a window that offers passkeys whatever the machine
 // (ClaudeWebLogin).
 func AddClaudeProfile(browserDir, email string, passkeys bool) (ClaudeProfile, error) {
-	return signInFor(browserDir, email, "", nil, time.Now(), passkeys)
+	return signInFor(browserDir, email, SignInLine{}, nil, time.Now(), passkeys)
 }
 
 // SignInFor opens a sign-in window for the Claude account the dashboard's
-// button names: acct, the account as the fleet hashes it (hashOf hashes a
-// profile's account the same way; nil or "" to match by email only), and
-// its email. The profile chosen is the one that reads that account, else
-// one opened for it before and not signed in yet, else one never signed in
-// whose window is closed, else a new one.
-func SignInFor(browserDir, email, acct string, hashOf func(accountUUID string) string, now time.Time) (ClaudeProfile, error) {
-	return signInFor(browserDir, email, acct, hashOf, now, false)
+// button names: line, its account and organisation as the fleet hashes
+// them (hashOf hashes a profile's account the same way; nil or an empty
+// line.Acct to match by email only), and its email. The profile chosen is
+// the one that reads that account, else one opened for it before and not
+// signed in yet, else one never signed in whose window is closed, else a
+// new one.
+func SignInFor(browserDir, email string, line SignInLine, hashOf func(accountUUID string) string, now time.Time) (ClaudeProfile, error) {
+	return signInFor(browserDir, email, line, hashOf, now, false)
 }
 
-func signInFor(browserDir, email, acct string, hashOf func(accountUUID string) string, now time.Time, passkeys bool) (ClaudeProfile, error) {
+func signInFor(browserDir, email string, line SignInLine, hashOf func(accountUUID string) string, now time.Time, passkeys bool) (ClaudeProfile, error) {
 	profiles := ClaudeProfiles(browserDir)
 	pick := -1
 	match := func(ok func(p ClaudeProfile) bool) {
@@ -144,8 +164,9 @@ func signInFor(browserDir, email, acct string, hashOf func(accountUUID string) s
 			}
 		}
 	}
-	if acct != "" && hashOf != nil {
+	if acct := line.Acct; acct != "" && hashOf != nil {
 		match(func(p ClaudeProfile) bool { return p.AccountUUID != "" && hashOf(p.AccountUUID) == acct })
+		match(func(p ClaudeProfile) bool { return p.AccountUUID == "" && p.For.Acct == acct })
 	}
 	if email != "" {
 		match(func(p ClaudeProfile) bool { return strings.EqualFold(p.Email, email) })
@@ -174,7 +195,7 @@ func signInFor(browserDir, email, acct string, hashOf func(accountUUID string) s
 	if email == "" {
 		email = p.Email
 	}
-	if err := openSignIn(p, email, now, passkeys); err != nil {
+	if err := openSignIn(p, email, line, now, passkeys); err != nil {
 		return ClaudeProfile{}, err
 	}
 	p.InUse = true
@@ -182,14 +203,18 @@ func signInFor(browserDir, email, acct string, hashOf func(accountUUID string) s
 }
 
 // openSignIn opens profile p's sign-in window for email, noting it so that
-// the profile is read as soon as the window is closed.
-func openSignIn(p ClaudeProfile, email string, now time.Time, passkeys bool) error {
+// the profile is read as soon as the window is closed, and, when the
+// dashboard named its line, that line.
+func openSignIn(p ClaudeProfile, email string, line SignInLine, now time.Time, passkeys bool) error {
 	if err := ClaudeWebLogin(p.Dir, email, p.Slot, passkeys); err != nil {
 		return err
 	}
 	r := readReader(p.Dir)
 	if r.AccountUUID == "" && email != "" {
 		r.Wanted = email
+	}
+	if line.Complete() {
+		r.For = line
 	}
 	r.SignInAt = now.UTC().Truncate(time.Second)
 	writeReader(p.Dir, r)
@@ -208,7 +233,7 @@ func SignInClaudeProfile(browserDir string, slot int, passkeys bool) error {
 	if email == "" {
 		email = p.Wanted
 	}
-	return openSignIn(p, email, time.Now(), passkeys)
+	return openSignIn(p, email, SignInLine{}, time.Now(), passkeys)
 }
 
 // RemoveClaudeProfile deletes profile number slot, and with it the sign-in,
@@ -328,7 +353,7 @@ func RefreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 	} else if gone := missing(prev.Orgs, orgs); len(gone) > 0 {
 		markReadings(outDir, site.account, gone, ReaderRemoved, at)
 	}
-	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at}
+	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at, For: prev.For}
 	writeReader(profile, r)
 	return out, nil
 }

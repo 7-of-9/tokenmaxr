@@ -90,6 +90,9 @@ type Env struct {
 	// ClaudeSite holds the readings of the Claude website's usage page
 	// (the unused limit resets each signed-in account holds).
 	ClaudeSite string
+	// ClaudeBrowser holds the collector's Claude browser profiles, which
+	// say how a sign-in started from the dashboard stands ("" if none).
+	ClaudeBrowser string
 	// Machine is the machine label written into prompt records.
 	Machine string
 	// Attribute returns (acct, acctQ) for an event of provider at ts.
