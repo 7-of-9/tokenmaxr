@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
 	"github.com/7-of-9/tokenmaxr/collector/internal/logx"
 	"github.com/7-of-9/tokenmaxr/collector/internal/model"
 	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
@@ -83,6 +85,23 @@ func TestRefreshQuotasCadenceAndToggles(t *testing.T) {
 		if want := []int{1, 1, 2}[i]; calls[claudeSite] != want {
 			t.Fatalf("website round, +%s: %d calls, want %d", wait, calls[claudeSite], want)
 		}
+	}
+	// A sign-in window closed since the profile's last reading: the next
+	// round reads it, however soon after the last one it comes; once it has
+	// been read, the minute holds again.
+	signIn, _ := json.Marshal(accountusage.ClaudeReader{SignInAt: now.Add(-time.Minute), AttemptAt: now.Add(-time.Hour)})
+	os.WriteFile(filepath.Join(profile, "tokenmaxr-reader.json"), signIn, 0o600)
+	now = now.Add(time.Second)
+	a.refreshQuotas(context.Background(), &cfg, st, deadline())
+	if calls[claudeSite] != 3 {
+		t.Fatalf("a closed sign-in window waited for the minute: %d calls", calls[claudeSite])
+	}
+	read, _ := json.Marshal(accountusage.ClaudeReader{SignInAt: now.Add(-time.Minute), AttemptAt: now})
+	os.WriteFile(filepath.Join(profile, "tokenmaxr-reader.json"), read, 0o600)
+	now = now.Add(time.Second)
+	a.refreshQuotas(context.Background(), &cfg, st, deadline())
+	if calls[claudeSite] != 3 {
+		t.Fatalf("read again within the minute: %d calls", calls[claudeSite])
 	}
 
 	// No refresher (tests, nil): nothing runs.

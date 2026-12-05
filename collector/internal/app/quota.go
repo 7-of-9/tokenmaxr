@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -113,12 +114,24 @@ func (a *App) refreshQuotas(ctx context.Context, cfg *store.Config, st *store.St
 		if !cfg.SourceEnabled(p.source) {
 			continue
 		}
-		// Not stamped until it is set up, so the first reading follows
-		// the sign-in at once.
-		if p.provider == claudeSite && len(accountusage.ClaudeProfiles(paths.Browser(a.Home))) == 0 {
-			continue
+		closed := false
+		if p.provider == claudeSite {
+			profiles := accountusage.ClaudeProfiles(paths.Browser(a.Home))
+			// Not stamped until it is set up, so the first reading follows
+			// the sign-in at once.
+			if len(profiles) == 0 {
+				continue
+			}
+			// A window closed since its profile's last reading is read in
+			// the round the app asks for when it sees the window close
+			// (Desktop.watchSignIns), not in the next minute's (seen
+			// 2026-12-05: the round came 3 s after the close and left the
+			// reading to the next).
+			closed = slices.ContainsFunc(profiles, func(c accountusage.ClaudeProfile) bool {
+				return c.SignInAt.After(c.AttemptAt) && !c.InUse
+			})
 		}
-		if last := st.QuotaRefreshed[p.provider]; !last.IsZero() && now.Sub(last) < p.every && !last.After(now) {
+		if last := st.QuotaRefreshed[p.provider]; !closed && !last.IsZero() && now.Sub(last) < p.every && !last.After(now) {
 			continue
 		}
 		st.QuotaRefreshed[p.provider] = now
