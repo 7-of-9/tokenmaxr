@@ -21,12 +21,14 @@ type Pill struct {
 // inside the padding. The provider table's columns are placed in it
 // (StyledAgeCol and the right edges below), in characters from the left.
 const (
-	StyledCols = 66
+	StyledCols = 88
+	// StyledMinCols is the narrowest the main window can be made.
+	StyledMinCols = 72
 	// StyledAgeCol is where the age column starts; the +latest, 24 h and
 	// 30 d columns end at the next three.
-	StyledAgeCol    = 17
-	StyledLatestEnd = 38
-	StyledDayEnd    = 52
+	StyledAgeCol    = 22
+	StyledLatestEnd = 50
+	StyledDayEnd    = 69
 	StyledMonthEnd  = StyledCols
 )
 

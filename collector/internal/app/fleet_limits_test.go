@@ -1,7 +1,6 @@
 package app
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -52,12 +51,8 @@ func TestAccountLines(t *testing.T) {
 	}
 	web := []webAccount{{Acct: "a_1", Email: "one@example.com"}, {Acct: "a_2", Email: "two@example.com"}}
 	claude, others := accountLines(web, rows, now)
-	if len(claude) != 2 || len(claude[0]) != 1 || len(claude[1]) != 0 {
-		t.Fatalf("claude lines %+v", claude)
-	}
-	// The date is in the machine's own zone; the figures are fixed.
-	if got, want := tray.ChipText(claude[0][0].Top), "Max 20x · 90% left this week · resets in 2d 0h 0m · "; !strings.HasPrefix(got, want) {
-		t.Errorf("claude line %q, want it to start %q", got, want)
+	if len(claude) != 2 || claude[1] != (tray.AccountSummary{}) {
+		t.Fatalf("claude summaries %+v", claude)
 	}
 	if len(others) != 1 || others[0].Provider != "openai" || others[0].Name != "Codex" || len(others[0].Accounts) != 2 {
 		t.Fatalf("others %+v", others)

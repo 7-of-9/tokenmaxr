@@ -66,8 +66,9 @@ type PanelLine struct {
 	// mark; FoldLabel is the text without it). Tone colours a row's state.
 	Fold Fold
 	Tone Tone
-	// Chips are a RowLimits row's pieces (an account's dashboard line), the
-	// unused ones empty: an array, so lines stay comparable.
+	// Chips are a RowAccount row's payer, API credit and resets
+	// (AccountSummary; ChipPayer, ...), empty when unknown: an array, so
+	// lines stay comparable.
 	Chips [MaxChips]Chip
 }
 
@@ -84,9 +85,6 @@ const (
 	RowAccount
 	// RowHead labels the provider columns (Styled adds it).
 	RowHead
-	// RowLimits is a row of an account's dashboard line under its
-	// RowAccount row (Chips).
-	RowLimits
 	// RowFoot is the build line at the bottom.
 	RowFoot
 )

@@ -10,7 +10,11 @@ package ui
 // renderer (sheet_windows.go), and the action rows work as the popup's
 // (tray.ClickWindow), except that the window stays open. Its close button
 // (and Alt-F4, Esc) minimizes it to the taskbar: collection goes on, and
-// the Quit row exits. A second launch or the Start-menu entry restores it
+// the Quit row exits. It can be made wider or narrower by its edges (owner
+// direction 2026-12-05: "It needs more width. I think the window should be
+// resizable"); its height follows its rows, and the width dragged to is
+// kept for the next start (HKCU\Software\<product>, WindowWidth, in px at
+// 96 DPI). A second launch or the Start-menu entry restores it
 // and brings it to the front (showMainWindow); at login it starts
 // minimized, without taking the focus. Like the panel it runs its own
 // message loop on a locked OS thread, and the app's redraws are posted.
@@ -25,14 +29,21 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
+	"github.com/7-of-9/tokenmaxr/collector/internal/buildinfo"
 	"github.com/7-of-9/tokenmaxr/collector/internal/tray"
 )
 
 const (
 	windowClass   = "d0m1CollectorWindow"
-	windowStyle   = wsCaption | wsSysMenu | wsMinimizeBox // WS_OVERLAPPED (0) with no resizing
+	windowStyle   = wsCaption | wsSysMenu | wsMinimizeBox | wsThickFrame // WS_OVERLAPPED (0), resized by its edges
 	windowExStyle = wsExAppWindow
+
+	wsThickFrame    = 0x00040000
+	wmGetMinMaxInfo = 0x0024
+	widthKey        = `Software\` + buildinfo.Product
+	widthValue      = "WindowWidth"
 
 	wmSize           = 0x0005
 	wmSetIcon        = 0x0080
@@ -80,8 +91,12 @@ type mainWindow struct {
 	sheet
 	drawn    []tray.PanelLine // the rows as last laid out (hit-testing)
 	tracking bool
-	icons    [2]uintptr // ICON_SMALL, ICON_BIG
-	iconKey  string     // the colour and DPI they were made for
+	// dpiMoving: the window is being resized for a new DPI (not a drag).
+	dpiMoving bool
+	// savedWidth is the width last kept (saveWidth), in px at 96 DPI.
+	savedWidth uint32
+	icons      [2]uintptr // ICON_SMALL, ICON_BIG
+	iconKey    string     // the colour and DPI they were made for
 }
 
 var (
@@ -244,6 +259,9 @@ func (w *mainWindow) create() bool {
 	w.minimized, w.front = false, false
 	w.mu.Unlock()
 	w.noClose, w.tracking, w.iconKey = true, false, ""
+	if w.wide == 0 {
+		w.loadWidth()
+	}
 	w.updateIcons(hwnd)
 	w.layout(hwnd, true)
 	if minimized {
@@ -299,7 +317,30 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 		return 1
 	case wmSize:
 		w.syncVisible(hwnd)
+		if wp == sizeRestored && !w.dpiMoving && w.width > 0 {
+			// Dragged to a new width: the sheet is laid out in it (the
+			// height is held by wmGetMinMaxInfo).
+			var cr rect
+			pGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr)))
+			if cw := cr.Right - cr.Left; cw > 0 && cw != w.width {
+				w.wide, w.wideDPI = cw, w.dpi
+				w.measure(hwnd, w.drawn)
+				pInvalidateRect.Call(hwnd, 0, 0)
+			}
+		}
 		return 0
+	case wmGetMinMaxInfo:
+		// No narrower than the sheet's least width, and exactly as tall as
+		// its rows.
+		if w.width > 0 && w.height > 0 {
+			mm := (*minMaxInfo)(*(*unsafe.Pointer)(unsafe.Pointer(&lp)))
+			minW, h := w.outerFor(w.minWidth(), w.height)
+			mm.MinTrack = point{minW, h}
+			mm.MaxTrack.Y = h
+			return 0
+		}
+	case wmExitSizeMove:
+		w.saveWidth()
 	case wmActivate:
 		if wp&0xffff == waInactive {
 			w.select_(hwnd, tray.ActNone)
@@ -375,9 +416,12 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 		return 0
 	case wmDPIChanged:
 		// Windows' suggested rectangle at the new DPI; the layout then
-		// re-measures the sheet and fits the window to it.
+		// re-measures the sheet and fits the window to it (the width
+		// dragged to is scaled to the new DPI, not taken from Windows').
 		r := *(*rect)(*(*unsafe.Pointer)(unsafe.Pointer(&lp)))
+		w.dpiMoving = true
 		pSetWindowPos.Call(hwnd, 0, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), swpNoZOrder|swpNoActivate)
+		w.dpiMoving = false
 		w.updateIcons(hwnd)
 		w.redraw(hwnd)
 		return 0
@@ -486,8 +530,50 @@ func (w *mainWindow) layout(hwnd uintptr, place bool) {
 
 // outerSize is the window's size for the sheet as its client area, at the
 // window's DPI.
-func (w *mainWindow) outerSize() (int32, int32) {
-	r := rect{0, 0, w.width, w.height}
+func (w *mainWindow) outerSize() (int32, int32) { return w.outerFor(w.width, w.height) }
+
+// minMaxInfo is MINMAXINFO.
+type minMaxInfo struct {
+	Reserved, MaxSize, MaxPosition, MinTrack, MaxTrack point
+}
+
+// loadWidth is the width the owner last dragged the window to, in px at 96
+// DPI, or 0.
+func (w *mainWindow) loadWidth() {
+	k, err := registry.OpenKey(registry.CURRENT_USER, widthKey, registry.QUERY_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	if v, _, err := k.GetIntegerValue(widthValue); err == nil && v > 0 && v < 10000 {
+		w.wide, w.wideDPI = int32(v), 96
+	}
+}
+
+// saveWidth keeps the width the window was dragged to (at the end of a
+// drag), in px at 96 DPI.
+func (w *mainWindow) saveWidth() {
+	if w.wide <= 0 || w.wideDPI == 0 {
+		return
+	}
+	v := uint32(int64(w.wide) * 96 / int64(w.wideDPI))
+	if v == w.savedWidth {
+		return
+	}
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, widthKey, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	if k.SetDWordValue(widthValue, v) == nil {
+		w.savedWidth = v
+	}
+}
+
+// outerFor is the window's size for a client area of cw x ch, at the
+// window's DPI.
+func (w *mainWindow) outerFor(cw, ch int32) (int32, int32) {
+	r := rect{0, 0, cw, ch}
 	if pAdjustWindowRectExForDpi.Find() == nil {
 		pAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&r)), windowStyle, 0, windowExStyle, uintptr(w.dpi))
 	} else {

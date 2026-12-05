@@ -2,133 +2,110 @@ package tray
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/7-of-9/tokenmaxr/collector/internal/dash"
 )
 
-func ptrF(v float64) *float64     { return &v }
 func ptrT(t time.Time) *time.Time { return &t }
-func ptrI(v int64) *int64         { return &v }
-func texts(chips []Chip) (out []string) {
-	for _, c := range chips {
-		out = append(out, c.Text)
-	}
-	return out
-}
 
-// An account's line says what the page's line says: who pays, the plan, the
-// week left and its reset, then the session, a model's week, the resets,
-// the API credit and when it was read.
-func TestLineOf(t *testing.T) {
+// An account's summary is who pays, the API credit left and the unused
+// resets of all its lines together.
+func TestSummaryOf(t *testing.T) {
 	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	week := dash.Meter{Window: "week", Used: ptrF(39), ResetsAt: ptrT(now.Add(3*24*time.Hour + 4*time.Hour + 12*time.Minute)), ObservedAt: now.Add(-2 * time.Minute)}
-	session := dash.Meter{Window: "session", Used: ptrF(23), ResetsAt: ptrT(now.Add(2 * time.Hour)), ObservedAt: now.Add(-2 * time.Minute)}
-	fable := dash.Meter{Window: "week", Scope: "Fable", Used: ptrF(20), ResetsAt: week.ResetsAt, ObservedAt: now.Add(-2 * time.Minute)}
-	a := dash.Account{
-		Provider: "anthropic", Tool: "Claude", Email: "one@example.com", Plan: "Max 20x", OrgKind: "personal",
-		Week: &week, Session: &session, Scoped: []dash.Meter{fable},
-		Resets:  []dash.Held{{Kind: "Weekly", Count: 1, ExpiresAt: ptrT(now.Add(24 * time.Hour))}, {Kind: "Fable", Count: 2, ExpiresAt: ptrT(now.Add(5 * 24 * time.Hour))}},
-		Readers: []dash.Reader{{Machine: "STUDIO", State: "ok", At: now.Add(-time.Hour)}},
-		Credit:  &dash.Credit{Remaining: 8412, Total: ptrI(10000), Currency: "USD", ExpiresAt: ptrT(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))},
-		Payer:   &dash.Payer{Code: "ACME", Name: "Acme"}, ObservedAt: now.Add(-2 * time.Minute), State: "ready",
+	ok := []dash.Reader{{Machine: "STUDIO", State: dash.ReaderOK, At: now}}
+	seat := dash.Account{Provider: "anthropic", Payer: &dash.Payer{Code: "ACME"},
+		Resets: []dash.Held{{Kind: "Weekly", Count: 1, ExpiresAt: ptrT(now.Add(5 * 24 * time.Hour))}}, Readers: ok}
+	personal := dash.Account{Provider: "anthropic", Payer: &dash.Payer{Code: "OTHER"},
+		Resets:  []dash.Held{{Kind: "Fable", Count: 2, ExpiresAt: ptrT(now.Add(6 * 24 * time.Hour))}},
+		Credit:  &dash.Credit{Remaining: 8412, Currency: "USD"},
+		Readers: ok}
+	s := SummaryOf([]dash.Account{seat, personal}, now)
+	if s.Payer != (Chip{Text: "ACME", Tone: ChipTag}) || s.API != (Chip{Text: "API $84.12", Tone: ChipGood}) || s.Resets != (Chip{Text: "3 resets", Tone: ChipGood}) {
+		t.Errorf("summary %+v", s)
 	}
-	got := LineOf(a, now, time.UTC)
-	wantTop := []string{"ACME", "Max 20x", "61% left this week", "resets in 3d 4h 12m · Tue 13:12"}
-	if !slices.Equal(texts(got.Top), wantTop) {
-		t.Errorf("top %q, want %q", texts(got.Top), wantTop)
+	if got := s.figures(); got != "API $84.12 · 3 resets" {
+		t.Errorf("figures %q", got)
 	}
-	wantRest := []string{"5h 77% left", "Fable 80% left", "1 Weekly · 2 Fable · use by 6 Dec", "API $84.12 of $100 left · expires 1 Jan", "read 2 min ago"}
-	if !slices.Equal(texts(got.Rest), wantRest) {
-		t.Errorf("rest %q, want %q", texts(got.Rest), wantRest)
-	}
-	if got.Top[0].Tone != ChipTag || got.Rest[2].Tone != ChipWarn || got.Rest[3].Tone != ChipGood {
-		t.Errorf("tones: %+v", got)
+	if got := s.tagged("one@example.com"); got != "[ACME] one@example.com" {
+		t.Errorf("tagged %q", got)
 	}
 
-	// Blocked on its session, nothing held, read from claude.ai: the limit
-	// and when it lifts, and "no resets".
-	week.Used = ptrF(100)
-	week.Full = true
-	session.Full = true
-	b := a
-	b.Payer, b.Resets, b.Credit, b.Session, b.Scoped = &dash.Payer{Code: "???", Unknown: true}, nil, nil, nil, nil
-	b.BlockedBy = &session
-	got = LineOf(b, now, time.UTC)
-	if top := texts(got.Top); top[2] != "week used up" || got.Top[0].Tone != ChipTagOff {
-		t.Errorf("top %q", top)
-	}
-	if rest := texts(got.Rest); !slices.Equal(rest, []string{"limited · back in 2h 0m", "no resets", "read 2 min ago"}) {
-		t.Errorf("rest %q", rest)
+	// One reset that expires tomorrow is amber; spent credit is red.
+	seat.Resets[0].ExpiresAt = ptrT(now.Add(20 * time.Hour))
+	seat.Credit = &dash.Credit{Remaining: 0, Currency: "USD"}
+	if s := SummaryOf([]dash.Account{seat}, now); s.Resets != (Chip{Text: "1 reset", Tone: ChipWarn}) || s.API != (Chip{Text: "API $0", Tone: ChipBad}) {
+		t.Errorf("summary %+v", s)
 	}
 
-	// No weekly reading, a Team seat: the organisation's name.
-	c := dash.Account{Provider: "anthropic", Email: "two@example.com", Org: "Example Team", OrgKind: "team", ObservedAt: now.Add(-30 * time.Hour)}
-	got = LineOf(c, now, time.UTC)
-	if top := texts(got.Top); !slices.Equal(top, []string{"Plan unavailable", "Example Team", "no weekly reading"}) {
-		t.Errorf("top %q", top)
+	// Nothing held, read from claude.ai: "no resets"; an unknown payer's
+	// tag is drawn off.
+	none := dash.Account{Provider: "anthropic", Payer: &dash.Payer{Code: "???", Unknown: true}, Readers: ok}
+	if s := SummaryOf([]dash.Account{none}, now); s.Resets != (Chip{Text: "no resets", Tone: ChipDim}) || s.Payer.Tone != ChipTagOff || s.API.Text != "" {
+		t.Errorf("summary %+v", s)
 	}
-	if rest := got.Rest; len(rest) != 1 || rest[0].Text != "read 4 Dec" || rest[0].Tone != ChipWarn {
-		t.Errorf("rest %+v", rest)
+	// Claude Code's own record: one or more.
+	some := dash.Account{Provider: "anthropic", Resets: []dash.Held{{AtLeast: true}}}
+	if s := SummaryOf([]dash.Account{some}, now); s.Resets.Text != "1+ resets" {
+		t.Errorf("summary %+v", s)
+	}
+	// Not read, nothing known: nothing shown.
+	if s := SummaryOf([]dash.Account{{Provider: "openai"}}, now); s != (AccountSummary{}) {
+		t.Errorf("summary %+v", s)
 	}
 }
 
-// The account rows carry their lines (one row when both fit in one, else
-// two), and each other provider's row opens on its accounts by itself,
-// closed until clicked.
-func TestAccountLineRows(t *testing.T) {
-	short := AccountLine{Top: []Chip{{Text: "ACME", Tone: ChipTag}, {Text: "Max"}}, Rest: []Chip{{Text: "read just now", Tone: ChipDim}}}
-	long := AccountLine{Top: []Chip{{Text: "Max 20x"}, {Text: "61% left this week", Tone: ChipLevel}, {Text: "resets in 3d 4h 12m · Tue 8 Dec, 13:12", Tone: ChipLevel}},
-		Rest: []Chip{{Text: "5h 77% left", Tone: ChipLevel}, {Text: "read just now", Tone: ChipDim}}}
+// Each account is one row: its name, figures and sign-in state; each other
+// provider's row opens on its accounts by itself, closed until clicked.
+func TestAccountRows(t *testing.T) {
 	w := WebSection{Open: true,
-		Accounts: []WebAccount{{Name: "one@example.com", State: WebSignedIn, Where: []string{WebHere}, Lines: []AccountLine{long}}},
-		Others:   []ProviderAccounts{{Provider: "openai", Name: "Codex", Accounts: []OtherAccount{{Name: "two@example.com", Lines: []AccountLine{short}}}}},
+		Accounts: []WebAccount{
+			{Name: "one@example.com", State: WebSignedIn, Where: []string{WebHere},
+				Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}, API: Chip{Text: "API $84.12", Tone: ChipGood}, Resets: Chip{Text: "2 resets", Tone: ChipGood}}},
+			{Name: "two@example.com", Summary: AccountSummary{Resets: Chip{Text: "no resets", Tone: ChipDim}}},
+		},
+		Others: []ProviderAccounts{{Provider: "openai", Name: "Codex", Accounts: []OtherAccount{{Name: "three@example.com", Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}}}}}},
 	}
 	v := View{Machine: "STUDIO", Providers: []ProviderLine{{Provider: "anthropic", Name: "Claude"}, {Provider: "openai", Name: "Codex"}}}
-	rows := func() []string {
-		var got []string
+	rows := func() (got []string) {
 		for _, l := range panel(v, w) {
 			switch l.Row {
 			case RowProvider:
 				got = append(got, "provider "+l.Cells[0]+" fold="+map[Fold]string{FoldNone: "none", FoldOpen: "open", FoldClosed: "closed"}[l.Fold]+" "+l.Action.String())
 			case RowAccount:
-				got = append(got, "account "+l.Cells[0])
-			case RowLimits:
-				got = append(got, "line "+ChipText(l.Chips[:]))
+				got = append(got, l.Text)
 			}
 		}
 		return got
 	}
 	want := []string{
-		"provider Claude fold=open claude-accounts", "account one@example.com",
-		"line Max 20x · 61% left this week · resets in 3d 4h 12m · Tue 8 Dec, 13:12", "line 5h 77% left · read just now",
+		"provider Claude fold=open claude-accounts",
+		"  [ACME] one@example.com   API $84.12 · 2 resets   signed in here",
+		"  two@example.com                      no resets   sign in here",
 		"provider Codex fold=closed accounts-0",
 	}
 	if got := rows(); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+	for _, l := range panel(v, w) {
+		if l.Row == RowAccount && l.Cells[0] == "one@example.com" && (l.Chips[ChipAPI].Text != "API $84.12" || l.Chips[ChipPayer].Text != "ACME") {
+			t.Errorf("chips %+v", l.Chips)
+		}
+	}
 	if !OthersAction(0).Stays() {
 		t.Error("opening a provider's accounts closes the popup")
 	}
 	w.OthersOpen = map[string]bool{"openai": true}
-	want = append(want[:4], "provider Codex fold=open accounts-0", "account two@example.com", "line [ACME] · Max · read just now")
+	want = append(want[:3], "provider Codex fold=open accounts-0", "  [ACME] three@example.com")
 	if got := rows(); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
-	}
-	// Claude closed: Codex stays as it is.
-	w.Open = false
-	for _, l := range panel(v, w) {
-		if l.Row == RowAccount && l.Cells[0] == "one@example.com" {
-			t.Fatal("closed Claude section shows its accounts")
-		}
 	}
 	// A provider with accounts and no row here: a heading of its own.
 	v.Providers = v.Providers[:1]
 	found := false
 	for _, l := range panel(v, w) {
-		if strings.HasPrefix(l.Text, "Codex accounts") && l.Action == OthersAction(0) {
+		if l.Action == OthersAction(0) && l.Row != RowProvider {
 			found = true
 		}
 	}

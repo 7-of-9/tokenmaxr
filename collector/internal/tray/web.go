@@ -3,7 +3,6 @@ package tray
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
 // The Claude accounts section (owner direction 2026-12-04: "an expansion
@@ -52,16 +51,16 @@ type WebAccount struct {
 	Where []string
 	// Why is WebTrouble's reason, in a few words.
 	Why string
-	// Lines are its lines on the dashboard (LineOf), shown under its row:
-	// none until the app has read them.
-	Lines []AccountLine
+	// Summary is what its row shows beside its name (SummaryOf): empty
+	// until the app has read the dashboard's lines.
+	Summary AccountSummary
 }
 
 // OtherAccount is an account of another provider (Codex, Grok, ...): its
 // name and its dashboard lines.
 type OtherAccount struct {
-	Name  string
-	Lines []AccountLine
+	Name    string
+	Summary AccountSummary
 }
 
 // ProviderAccounts are a provider's accounts other than Claude's, under its
@@ -218,27 +217,38 @@ func webFold(w WebSection) Fold {
 }
 
 // WebRows are the section's rows under its heading (the Claude provider
-// row): one per account, its name and state in two columns; none while the
-// section is closed. A row that opens a window (a sign-in, or the usage page
-// of an account read here) is an action row.
+// row): one per account, on one line: the payer's tag and its name, its API
+// credit and unused resets, and its sign-in state, in columns; none while
+// the section is closed. A row that opens a window (a sign-in, or the usage
+// page of an account read here) is an action row.
 func WebRows(w WebSection) []PanelLine {
 	if !w.Open || len(w.Accounts) == 0 {
 		return nil
 	}
-	cells := make([][]string, len(w.Accounts))
-	for i, a := range w.Accounts {
-		cells[i] = []string{clip(strings.TrimSpace(a.Name), webNameMax), a.Says()}
+	figures := false
+	for _, a := range w.Accounts {
+		figures = figures || a.Summary.figures() != ""
 	}
-	text := Align(cells, []Col{{}, {Gap: "   "}})
+	cells := make([][]string, len(w.Accounts))
+	cols := []Col{{}, {Gap: "   "}}
+	for i, a := range w.Accounts {
+		cells[i] = []string{a.Summary.tagged(clip(strings.TrimSpace(a.Name), webNameMax)), a.Says()}
+		if figures {
+			cells[i] = []string{cells[i][0], a.Summary.figures(), cells[i][1]}
+		}
+	}
+	if figures {
+		cols = []Col{{}, {Right: true, Gap: "   "}, {Gap: "   "}}
+	}
+	text := Align(cells, cols)
 	out := make([]PanelLine, 0, len(w.Accounts)+1)
 	for i, a := range w.Accounts {
-		l := PanelLine{Text: settingsIndent + text[i], Kind: LineAction, Row: RowAccount, Tone: a.tone()}
-		l.Cells[0], l.Cells[1] = clip(strings.TrimSpace(a.Name), webCellMax), cells[i][1]
+		l := PanelLine{Text: settingsIndent + text[i], Kind: LineAction, Row: RowAccount, Tone: a.tone(), Chips: a.Summary.chips()}
+		l.Cells[0], l.Cells[1] = clip(strings.TrimSpace(a.Name), webCellMax), a.Says()
 		if a.CanSignIn() || a.CanOpen() {
 			l.Action = WebSignInAction(i)
 		}
 		out = append(out, l)
-		out = append(out, lineRows(a.Lines)...)
 	}
 	if w.Error != "" {
 		out = append(out, PanelLine{Text: settingsIndent + clip(strings.Join(strings.Fields(w.Error), " "), settingsErrMax), Kind: LineArmed})
@@ -311,8 +321,9 @@ func (w WebSection) othersFold(provider string) (Fold, Action) {
 	return FoldNone, ActNone
 }
 
-// OtherRows are a provider's accounts under its row while it is open: each
-// account's name, then its lines.
+// OtherRows are a provider's accounts under its row while it is open, one
+// line each: the payer's tag and the name, then its API credit and unused
+// resets (no website sign-in to show).
 func OtherRows(w WebSection, provider string) []PanelLine {
 	if !w.OthersOpen[provider] {
 		return nil
@@ -322,36 +333,14 @@ func OtherRows(w WebSection, provider string) []PanelLine {
 		if p.Provider != provider {
 			continue
 		}
-		for _, a := range p.Accounts {
-			name := clip(strings.TrimSpace(a.Name), webCellMax)
-			l := PanelLine{Text: settingsIndent + clip(strings.TrimSpace(a.Name), webNameMax), Kind: LineDim, Row: RowAccount}
-			l.Cells[0] = name
-			out = append(out, l)
-			out = append(out, lineRows(a.Lines)...)
+		cells := make([][]string, len(p.Accounts))
+		for i, a := range p.Accounts {
+			cells[i] = []string{a.Summary.tagged(clip(strings.TrimSpace(a.Name), webNameMax)), a.Summary.figures()}
 		}
-	}
-	return out
-}
-
-// compactRunes is how long a line's two rows may be together, as text, to
-// be shown as one: an account with little to say takes one row.
-const compactRunes = 60
-
-// lineRows are an account's dashboard lines as rows: two each, one when
-// both fit in one.
-func lineRows(lines []AccountLine) []PanelLine {
-	var out []PanelLine
-	for _, ln := range lines {
-		rows := [][]Chip{ln.Top, ln.Rest}
-		if all := append(slices.Clone(ln.Top), ln.Rest...); len(all) <= MaxChips && utf8.RuneCountInString(ChipText(all)) <= compactRunes {
-			rows = [][]Chip{all}
-		}
-		for _, chips := range rows {
-			if len(chips) == 0 {
-				continue
-			}
-			l := PanelLine{Text: settingsIndent + "  " + ChipText(chips), Kind: LineDim, Row: RowLimits}
-			copy(l.Chips[:], chips)
+		text := Align(cells, []Col{{}, {Right: true, Gap: "   "}})
+		for i, a := range p.Accounts {
+			l := PanelLine{Text: strings.TrimRight(settingsIndent+text[i], " "), Kind: LineDim, Row: RowAccount, Chips: a.Summary.chips()}
+			l.Cells[0] = clip(strings.TrimSpace(a.Name), webCellMax)
 			out = append(out, l)
 		}
 	}

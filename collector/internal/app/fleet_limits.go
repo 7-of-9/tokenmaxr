@@ -1,14 +1,15 @@
 package app
 
-// The dashboard's account lines in the app (owner direction 2026-12-05:
-// "Everything I see on the web, I want to see in the desktop app as well
-// ... Amounts remaining, quotas, reset times"): the app asks the server
-// this machine uploads to for the rows the owner's limits page reads (GET
-// /api/fleet/limits, with the machine's own token), at most once a minute
-// after a tick, and keeps them in memory only. internal/dash works the
-// page's account lines out of them; each Claude account's row in the app's
-// window shows its lines under it, and the other providers' rows open on
-// their accounts the same way. The server's reader rows also say where each
+// The dashboard's figures in the app (owner direction 2026-12-05: "just
+// show me the dollar figures for the API and the number of ... bonus resets
+// that are available ... and whether I'm signed in or signed out. I want it
+// all on one line"): the app asks the server this machine uploads to for
+// the rows the owner's limits page reads (GET /api/fleet/limits, with the
+// machine's own token), at most once a minute after a tick, and keeps them
+// in memory only. internal/dash works the page's account lines out of them;
+// each Claude account's row in the app's window shows who pays, its API
+// credit and its unused resets (tray.SummaryOf), and the other providers'
+// rows open on their accounts the same way. The server's reader rows also say where each
 // Claude account's sign-in stands on the other machines, as of their last
 // upload rather than their last publish to GitHub.
 
@@ -144,11 +145,11 @@ func ownerRow(r dash.Row) ghpub.OwnerRow {
 	return o
 }
 
-// accountLines puts the dashboard's lines on the Claude accounts' rows (by
-// account hash) and lists the other providers' accounts, each provider's
-// most available first, as the page orders them.
-func accountLines(web []webAccount, rows []dash.Row, now time.Time) (claude [][]tray.AccountLine, others []tray.ProviderAccounts) {
-	claude = make([][]tray.AccountLine, len(web))
+// accountLines sums up the dashboard's lines for the Claude accounts' rows
+// (by account hash) and lists the other providers' accounts, each
+// provider's most available first, as the page orders them.
+func accountLines(web []webAccount, rows []dash.Row, now time.Time) (claude []tray.AccountSummary, others []tray.ProviderAccounts) {
+	claude = make([]tray.AccountSummary, len(web))
 	if len(rows) == 0 {
 		return claude, nil
 	}
@@ -165,11 +166,13 @@ func accountLines(web []webAccount, rows []dash.Row, now time.Time) (claude [][]
 		sorted := dash.SortByAvailability(byProvider[p])
 		if p == model.ProviderAnthropic {
 			for i, w := range web {
+				var mine []dash.Account
 				for _, a := range sorted {
 					if a.Acct != "" && a.Acct == w.Acct {
-						claude[i] = append(claude[i], tray.LineOf(a, now, time.Local))
+						mine = append(mine, a)
 					}
 				}
+				claude[i] = tray.SummaryOf(mine, now)
 			}
 			continue
 		}
@@ -179,7 +182,7 @@ func accountLines(web []webAccount, rows []dash.Row, now time.Time) (claude [][]
 			if name == "" {
 				name = "Unknown account"
 			}
-			pa.Accounts = append(pa.Accounts, tray.OtherAccount{Name: name, Lines: []tray.AccountLine{tray.LineOf(a, now, time.Local)}})
+			pa.Accounts = append(pa.Accounts, tray.OtherAccount{Name: name, Summary: tray.SummaryOf([]dash.Account{a}, now)})
 		}
 		pa.Name = byProvider[p][0].Tool
 		others = append(others, pa)

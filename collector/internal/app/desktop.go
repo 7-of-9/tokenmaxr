@@ -723,9 +723,9 @@ func (d *Desktop) load(st *store.State) {
 	win := st.RecentWindow().Clone()
 	rows := d.limits.all()
 	web := d.a.claudeWebAccounts(&cfg, sec, withServerRows(d.fleet.all(), rows))
-	lines, others := accountLines(web, rows, d.a.Now())
+	sums, others := accountLines(web, rows, d.a.Now())
 	for i := range web {
-		web[i].Lines = lines[i]
+		web[i].Summary = sums[i]
 		in.Web.Accounts = append(in.Web.Accounts, web[i].WebAccount)
 	}
 	in.Web.Others = others

@@ -103,6 +103,14 @@ type sheet struct {
 	bandH  int32
 	width  int32
 	height int32
+	// wide is the width the owner dragged the window to (its client area,
+	// in px at wideDPI; 0: the default, tray.StyledCols characters); the
+	// main window only.
+	wide    int32
+	wideDPI uint32
+	// saysW, resetsW and apiW are the account rows' columns, measured for
+	// each paint (accountColumns).
+	saysW, resetsW, apiW int32
 	// pills are the navigation bar's buttons, sel the row or button under
 	// the mouse or keyboard.
 	pills []pillBox
@@ -271,6 +279,9 @@ func (s *sheet) measure(hwnd uintptr, rows []tray.PanelLine) bool {
 		CharW: charW, Nav: int(s.bandH + s.scale(14) - pad)}
 	s.closeSize = lineH
 	w, h := 2*pad+int32(math.Ceil(charW*tray.StyledCols)), int32(s.m.Height(rows))
+	if s.wide > 0 && s.wideDPI > 0 {
+		w = max(int32(int64(s.wide)*int64(s.dpi)/int64(s.wideDPI)), s.minWidth())
+	}
 	resized := w != s.width || h != s.height
 	s.width, s.height = w, h
 
@@ -462,6 +473,7 @@ func (s *sheet) paint(hwnd uintptr, rows []tray.PanelLine) {
 	pad := int32(s.m.Pad)
 	x0, x1 := pad, w-pad
 	col := func(n int) int32 { return x0 + int32(float64(n)*s.m.CharW) }
+	s.accountColumns(mem, rows)
 	head := tray.LineOK
 	y := pad
 	for i, l := range rows {
@@ -552,6 +564,9 @@ func (s *sheet) paintBar(hdc uintptr, l tray.PanelLine, w, edge int32) {
 // of the table; head the heading's kind (the status dot's colour).
 func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, col func(int) int32, head tray.LineKind) {
 	mid := func(f face) int32 { return y + (rowH-f.height)/2 }
+	// wcol is a column of the provider table, placed in proportion to the
+	// sheet's width (the window can be made wider).
+	wcol := func(n int) int32 { return x0 + int32(float64(n)/tray.StyledCols*float64(x1-x0)) }
 	ink, accent := lineColors(l)
 	switch l.Row {
 	case tray.RowStatus:
@@ -564,8 +579,8 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 		return
 	case tray.RowHead:
 		top := y + rowH - s.small.height
-		s.out(hdc, s.small, col(tray.StyledAgeCol), top, l.Cells[1], colOff)
-		s.outRight(hdc, s.small, col(tray.StyledDayEnd), top, l.Cells[3], colOff)
+		s.out(hdc, s.small, wcol(tray.StyledAgeCol), top, l.Cells[1], colOff)
+		s.outRight(hdc, s.small, wcol(tray.StyledDayEnd), top, l.Cells[3], colOff)
 		s.outRight(hdc, s.small, x1, top, l.Cells[4], colOff)
 		return
 	case tray.RowProvider:
@@ -591,12 +606,16 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 		case tray.FoldClosed:
 			s.out(hdc, s.symbol, x+s.scale(6), mid(s.symbol), "▸", colMuted)
 		}
-		s.out(hdc, s.text, col(tray.StyledAgeCol), top, l.Cells[1], fresh(colInk))
-		s.outRight(hdc, s.text, col(tray.StyledLatestEnd), top, l.Cells[2], fresh(colAccent))
-		s.outRight(hdc, s.text, col(tray.StyledDayEnd), top, l.Cells[3], figure(l.Cells[3], colInk))
+		s.out(hdc, s.text, wcol(tray.StyledAgeCol), top, l.Cells[1], fresh(colInk))
+		s.outRight(hdc, s.text, wcol(tray.StyledLatestEnd), top, l.Cells[2], fresh(colAccent))
+		s.outRight(hdc, s.text, wcol(tray.StyledDayEnd), top, l.Cells[3], figure(l.Cells[3], colInk))
 		s.outRight(hdc, s.text, x1, top, l.Cells[4], figure(l.Cells[4], colInk))
 		return
 	case tray.RowAccount:
+		// One line (owner direction 2026-12-05): the payer's tag and the
+		// name, then the API credit and the unused resets in columns as
+		// wide as the widest of the rows, then the sign-in state at the
+		// right edge in a column as wide as the widest.
 		top := mid(s.text)
 		says, c := l.Cells[1], colMuted
 		switch l.Tone {
@@ -606,24 +625,36 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 				c = colWarnHot
 			}
 		}
-		left := x1 - s.outRight(hdc, s.text, x1, top, says, c)
+		s.outRight(hdc, s.text, x1, top, says, c)
 		if l.Tone == tray.ToneOK {
-			left -= s.span(hdc, s.dot, "●") + s.scale(7)
-			s.out(hdc, s.dot, left, mid(s.dot), "●", colAccent)
+			at := x1 - s.span(hdc, s.text, says) - s.span(hdc, s.dot, "●") - s.scale(7)
+			s.out(hdc, s.dot, at, mid(s.dot), "●", colAccent)
 		}
-		s.out(hdc, s.text, col(4), top, s.fit(hdc, s.text, l.Cells[0], left-s.scale(14)-col(4)), ink)
+		gap := s.scale(18)
+		right := x1
+		if s.saysW > 0 {
+			right -= s.saysW + gap
+		}
+		if r := l.Chips[tray.ChipResets]; r.Text != "" {
+			s.outRight(hdc, s.text, right, top, r.Text, chipColor(r.Tone))
+		}
+		if s.resetsW > 0 {
+			right -= s.resetsW + gap
+		}
+		if a := l.Chips[tray.ChipAPI]; a.Text != "" {
+			s.outRight(hdc, s.text, right, top, a.Text, chipColor(a.Tone))
+		}
+		if s.apiW > 0 {
+			right -= s.apiW + gap
+		}
+		x := col(4)
+		if p := l.Chips[tray.ChipPayer]; p.Text != "" {
+			x += s.tag(hdc, x, top, p)
+		}
+		s.out(hdc, s.text, x, top, s.fit(hdc, s.text, l.Cells[0], right-x), ink)
 		return
 	case tray.RowFoot:
 		s.out(hdc, s.small, x0, mid(s.small), s.fit(hdc, s.small, l.Text, x1-x0), colOff)
-		return
-	case tray.RowLimits:
-		var chips []tray.Chip
-		for _, c := range l.Chips {
-			if c.Text != "" {
-				chips = append(chips, c)
-			}
-		}
-		s.paintChips(hdc, chips, col(6), x1, mid(s.small))
 		return
 	}
 
@@ -665,47 +696,51 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 	}
 }
 
-// paintChips draws an account's dashboard line (tray.LineOf) from x to at
-// most right, in the small face: the payer's code as a tag, the rest as
-// text with a dot between, each in its own colour. A chip that does not fit
-// is cut; those after it are left out.
-func (s *sheet) paintChips(hdc uintptr, chips []tray.Chip, x, right, top int32) {
-	const sep = " · "
-	pad := s.scale(5)
-	for i, c := range chips {
-		if x >= right {
-			return
-		}
-		if i > 0 && chips[i-1].Tone != tray.ChipTag && chips[i-1].Tone != tray.ChipTagOff {
-			x += s.out(hdc, s.small, x, top, s.fit(hdc, s.small, sep, right-x), colOff)
-		}
-		switch c.Tone {
-		case tray.ChipTag, tray.ChipTagOff:
-			border, ink := colPillLine, colPill
-			if c.Tone == tray.ChipTagOff {
-				border, ink = colRule, colOff
-			}
-			w := s.span(hdc, s.small, c.Text)
-			if x+w+2*pad > right {
-				return
-			}
-			s.round(hdc, rect{x, top - s.scale(2), x + w + 2*pad, top + s.small.height + s.scale(2)}, s.scale(4), border, colBg)
-			s.out(hdc, s.small, x+pad, top, c.Text, ink)
-			x += w + 2*pad + s.scale(8)
+// accountColumns measures the account rows' columns (paintRow's RowAccount):
+// the widest sign-in state, resets and API credit among rows.
+func (s *sheet) accountColumns(hdc uintptr, rows []tray.PanelLine) {
+	s.saysW, s.resetsW, s.apiW = 0, 0, 0
+	for _, l := range rows {
+		if l.Row != tray.RowAccount {
 			continue
 		}
-		text := s.fit(hdc, s.small, c.Text, right-x)
-		x += s.out(hdc, s.small, x, top, text, chipColor(c))
-		if text != c.Text {
-			return
+		if says := l.Cells[1]; says != "" {
+			w := s.span(hdc, s.text, says)
+			if l.Tone == tray.ToneWarn {
+				w = s.span(hdc, s.text, says+" ›")
+			}
+			if l.Tone == tray.ToneOK {
+				w += s.span(hdc, s.dot, "●") + s.scale(7)
+			}
+			s.saysW = max(s.saysW, w)
+		}
+		if t := l.Chips[tray.ChipResets].Text; t != "" {
+			s.resetsW = max(s.resetsW, s.span(hdc, s.text, t))
+		}
+		if t := l.Chips[tray.ChipAPI].Text; t != "" {
+			s.apiW = max(s.apiW, s.span(hdc, s.text, t))
 		}
 	}
 }
 
-// chipColor is a chip's ink: a level as the page's gauges colour it
-// (severityColor: green at 0, amber at 0.5, red at 1).
-func chipColor(c tray.Chip) uintptr {
-	switch c.Tone {
+// tag draws a payer's code as a tag at x on a row of the text face and
+// returns the room it takes, the space after it included.
+func (s *sheet) tag(hdc uintptr, x, top int32, c tray.Chip) int32 {
+	border, ink := colPillLine, colPill
+	if c.Tone == tray.ChipTagOff {
+		border, ink = colRule, colOff
+	}
+	pad := s.scale(5)
+	w := s.span(hdc, s.small, c.Text)
+	mid := top + (s.text.height-s.small.height)/2
+	s.round(hdc, rect{x, mid - s.scale(2), x + w + 2*pad, mid + s.small.height + s.scale(2)}, s.scale(4), border, colBg)
+	s.out(hdc, s.small, x+pad, mid, c.Text, ink)
+	return w + 2*pad + s.scale(9)
+}
+
+// chipColor is a figure's ink.
+func chipColor(t tray.ChipTone) uintptr {
+	switch t {
 	case tray.ChipDim:
 		return colMuted
 	case tray.ChipGood:
@@ -714,19 +749,12 @@ func chipColor(c tray.Chip) uintptr {
 		return colWarn
 	case tray.ChipBad:
 		return colError
-	case tray.ChipLevel:
-		v := min(1, max(0, c.Severity))
-		stops := [3][3]float64{{57, 211, 83}, {224, 173, 67}, {239, 68, 68}}
-		step := 0
-		if v >= 0.5 {
-			step = 1
-		}
-		blend := v*2 - float64(step)
-		var ch [3]uint8
-		for i := range ch {
-			ch[i] = uint8(stops[step][i] + (stops[step+1][i]-stops[step][i])*blend + 0.5)
-		}
-		return rgb(ch[0], ch[1], ch[2])
 	}
 	return colInk
+}
+
+// minWidth is the narrowest client area the sheet is drawn in
+// (tray.StyledMinCols characters); measured.
+func (s *sheet) minWidth() int32 {
+	return 2*s.scale(20) + int32(math.Ceil(s.m.CharW*tray.StyledMinCols))
 }
