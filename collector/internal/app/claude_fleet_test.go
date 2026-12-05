@@ -84,7 +84,7 @@ func TestWebAccountsAcrossTheFleet(t *testing.T) {
 	labels := map[string]string{"a_6": "six@example.com · Six Org"}
 	got := webAccounts(owners, profiles, labels, "HERE-PC", now)
 	want := []string{
-		"five@example.com: sign-in window open",
+		"five@example.com: close the window when signed in",
 		"four@example.com: sign in here",
 		"one@example.com: signed in on MINI, TOWER",
 		"seven@example.com: signed out here · sign in again",
@@ -279,7 +279,7 @@ func TestWebAccountsBeingReadHere(t *testing.T) {
 		fleetRow("a_2", "two@example.com", "week", "", "", "ok", now),
 	}}}
 	got := webAccounts(owners, profiles, nil, "HERE-PC", now)
-	want := []string{"one@example.com: being read here", "two@example.com: sign-in window open"}
+	want := []string{"one@example.com: being read here", "two@example.com: close the window when signed in"}
 	if !slices.Equal(says(got), want) {
 		t.Fatalf("got %q, want %q", says(got), want)
 	}

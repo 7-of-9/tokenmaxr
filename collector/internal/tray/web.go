@@ -51,6 +51,27 @@ type WebAccount struct {
 	Where []string
 	// Why is WebTrouble's reason, in a few words.
 	Why string
+	// Lines are its lines on the dashboard (LineOf), shown under its row:
+	// none until the app has read them.
+	Lines []AccountLine
+}
+
+// OtherAccount is an account of another provider (Codex, Grok, ...): its
+// name and its dashboard lines.
+type OtherAccount struct {
+	Name  string
+	Lines []AccountLine
+}
+
+// ProviderAccounts are a provider's accounts other than Claude's, under its
+// row while the section is open.
+type ProviderAccounts struct {
+	// Provider is the provider's id ("openai"), as ProviderLine.Provider;
+	// Name its tool's name ("Codex"), the heading of its accounts when this
+	// machine has no row for it.
+	Provider string
+	Name     string
+	Accounts []OtherAccount
 }
 
 // WebSection is the section as the app knows it.
@@ -60,6 +81,9 @@ type WebSection struct {
 	Accounts []WebAccount
 	// Error is the last sign-in window that did not open ("" when none).
 	Error string
+	// Others are the other providers' accounts with their dashboard lines;
+	// their rows open and close with Open too.
+	Others []ProviderAccounts
 }
 
 // The section's texts.
@@ -117,7 +141,10 @@ func (a WebAccount) Says() string {
 		return where("signed out") + " · " + webSignInHere
 	case WebOpening:
 		if on == "" {
-			return "sign-in window open"
+			// The collector reads a profile only once its window is closed
+			// (owner report 2026-12-05: signed in, the row still said the
+			// window was open, and nothing said to close it).
+			return "close the window when signed in"
 		}
 		return where("sign-in window open")
 	case WebReading:
@@ -179,7 +206,7 @@ func (a Action) WebSignIn() (i int, ok bool) {
 // webFold is the section's disclosure state for its heading row.
 func webFold(w WebSection) Fold {
 	switch {
-	case len(w.Accounts) == 0:
+	case len(w.Accounts) == 0 && len(w.Others) == 0:
 		return FoldNone
 	case w.Open:
 		return FoldOpen
@@ -208,6 +235,7 @@ func WebRows(w WebSection) []PanelLine {
 			l.Action = WebSignInAction(i)
 		}
 		out = append(out, l)
+		out = append(out, lineRows(a.Lines)...)
 	}
 	if w.Error != "" {
 		out = append(out, PanelLine{Text: settingsIndent + clip(strings.Join(strings.Fields(w.Error), " "), settingsErrMax), Kind: LineArmed})
@@ -240,4 +268,56 @@ func FoldLabel(l PanelLine) string {
 		}
 	}
 	return l.Text
+}
+
+// OtherRows are a provider's accounts under its row while the section is
+// open: each account's name, then its lines.
+func OtherRows(w WebSection, provider string) []PanelLine {
+	if !w.Open {
+		return nil
+	}
+	var out []PanelLine
+	for _, p := range w.Others {
+		if p.Provider != provider {
+			continue
+		}
+		for _, a := range p.Accounts {
+			name := clip(strings.TrimSpace(a.Name), webCellMax)
+			l := PanelLine{Text: settingsIndent + clip(strings.TrimSpace(a.Name), webNameMax), Kind: LineDim, Row: RowAccount}
+			l.Cells[0] = name
+			out = append(out, l)
+			out = append(out, lineRows(a.Lines)...)
+		}
+	}
+	return out
+}
+
+// lineRows are an account's dashboard lines as rows: two each.
+func lineRows(lines []AccountLine) []PanelLine {
+	var out []PanelLine
+	for _, ln := range lines {
+		for _, chips := range [][]Chip{ln.Top, ln.Rest} {
+			if len(chips) == 0 {
+				continue
+			}
+			l := PanelLine{Text: settingsIndent + "  " + ChipText(chips), Kind: LineDim, Row: RowLimits}
+			copy(l.Chips[:], chips)
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// hasAccounts reports whether the section lists accounts under provider's
+// row.
+func (w WebSection) hasAccounts(provider string) bool {
+	if provider == webProvider {
+		return len(w.Accounts) > 0
+	}
+	for _, p := range w.Others {
+		if p.Provider == provider && len(p.Accounts) > 0 {
+			return true
+		}
+	}
+	return false
 }

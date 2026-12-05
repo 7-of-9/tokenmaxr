@@ -140,8 +140,10 @@ type Desktop struct {
 	web       []webAccount
 	webClosed bool
 	webErr    string
-	// fleet are the fleet's owner files, read after a tick when due.
-	fleet fleetOwners
+	// fleet are the fleet's owner files, read after a tick when due;
+	// limits the server's limit rows (the dashboard's lines), likewise.
+	fleet  fleetOwners
+	limits fleetLimits
 	// uploadPeak is the largest queue since it was last empty (the size of
 	// the upload in progress).
 	uploadPeak int
@@ -592,9 +594,10 @@ func (d *Desktop) collect() {
 	kind := tickPlain
 	for {
 		d.tick(kind)
-		// The fleet's Claude accounts, outside the tick's lock: only the
-		// app shows them.
-		if d.fleet.read(d.ctx, d.a) {
+		// The fleet's Claude accounts and the dashboard's lines, outside
+		// the tick's lock: only the app shows them.
+		owners := d.fleet.read(d.ctx, d.a)
+		if lines := d.limits.read(d.ctx, d.a); owners || lines {
 			d.load(nil)
 		}
 		d.mu.Lock()
@@ -714,10 +717,14 @@ func (d *Desktop) load(st *store.State) {
 		_, in.Outbox = ob.Count()
 	}
 	win := st.RecentWindow().Clone()
-	web := d.a.claudeWebAccounts(&cfg, sec, d.fleet.all())
-	for _, w := range web {
-		in.Web.Accounts = append(in.Web.Accounts, w.WebAccount)
+	rows := d.limits.all()
+	web := d.a.claudeWebAccounts(&cfg, sec, withServerRows(d.fleet.all(), rows))
+	lines, others := accountLines(web, rows, d.a.Now())
+	for i := range web {
+		web[i].Lines = lines[i]
+		in.Web.Accounts = append(in.Web.Accounts, web[i].WebAccount)
 	}
+	in.Web.Others = others
 
 	d.mu.Lock()
 	defer d.mu.Unlock()

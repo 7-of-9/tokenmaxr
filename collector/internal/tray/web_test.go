@@ -30,7 +30,8 @@ func TestWebAccountSays(t *testing.T) {
 		{WebAccount{State: WebNeeded}, "sign in here", true},
 		{WebAccount{State: WebSignedOut, Where: []string{"MINI"}}, "signed out on MINI · sign in here", true},
 		{WebAccount{State: WebSignedOut, Where: []string{WebHere}}, "signed out here · sign in again", true},
-		{WebAccount{State: WebOpening}, "sign-in window open", true},
+		{WebAccount{State: WebOpening}, "close the window when signed in", true},
+		{WebAccount{State: WebOpening, Where: []string{"MINI"}}, "sign-in window open on MINI", true},
 		// Many machines never widen the row past the sheet.
 		{WebAccount{State: WebSignedIn, Where: []string{"ONE-LONG-MACHINE", "TWO-LONG-MACHINE", "THREE"}}, "signed in on ONE-LONG-MACHINE, TWO-LON…", false},
 	}

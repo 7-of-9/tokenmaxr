@@ -1,6 +1,7 @@
 package tray
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -65,6 +66,9 @@ type PanelLine struct {
 	// mark; FoldLabel is the text without it). Tone colours a row's state.
 	Fold Fold
 	Tone Tone
+	// Chips are a RowLimits row's pieces (an account's dashboard line), the
+	// unused ones empty: an array, so lines stay comparable.
+	Chips [MaxChips]Chip
 }
 
 // RowKind is what a line is (PanelLine.Row).
@@ -80,6 +84,9 @@ const (
 	RowAccount
 	// RowHead labels the provider columns (Styled adds it).
 	RowHead
+	// RowLimits is a row of an account's dashboard line under its
+	// RowAccount row (Chips).
+	RowLimits
 	// RowFoot is the build line at the bottom.
 	RowFoot
 )
@@ -146,7 +153,7 @@ func panel(v View, web WebSection) []PanelLine {
 		provs = make([]ProviderLine, len(v.Providers))
 		copy(provs, v.Providers)
 		for i := range provs {
-			if provs[i].Provider == webProvider {
+			if provs[i].Provider == webProvider || web.hasAccounts(provs[i].Provider) {
 				provs[i].Name += webMark(fold)
 			}
 		}
@@ -187,13 +194,28 @@ func panel(v View, web WebSection) []PanelLine {
 				out = append(out, WebRows(web)...)
 				continue
 			}
+			if fold != FoldNone && web.hasAccounts(p.Provider) {
+				l.Action, l.Fold = ActWebToggle, fold
+				out = append(out, l)
+				out = append(out, OtherRows(web, p.Provider)...)
+				continue
+			}
 			out = append(out, l)
 		}
 	}
-	if !placed {
+	if !placed && len(web.Accounts) > 0 {
 		out = append(out, PanelLine{Kind: LineRule},
 			PanelLine{Text: WebHeading + webMark(fold), Kind: LineAction, Action: ActWebToggle, Fold: fold})
 		out = append(out, WebRows(web)...)
+	}
+	// A provider the fleet has accounts of and this machine has no row
+	// for: a heading of its own after the providers.
+	for _, p := range web.Others {
+		if len(p.Accounts) == 0 || slices.ContainsFunc(v.Providers, func(l ProviderLine) bool { return l.Provider == p.Provider }) {
+			continue
+		}
+		out = append(out, PanelLine{Text: p.Name + " accounts" + webMark(fold), Kind: LineAction, Action: ActWebToggle, Fold: fold})
+		out = append(out, OtherRows(web, p.Provider)...)
 	}
 	return out
 }

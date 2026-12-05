@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/7-of-9/tokenmaxr/collector/internal/buildinfo"
+	"github.com/7-of-9/tokenmaxr/collector/internal/dash"
 	"github.com/7-of-9/tokenmaxr/collector/internal/model"
 	"github.com/7-of-9/tokenmaxr/collector/internal/outbox"
 )
@@ -291,4 +292,17 @@ func (c *Client) DeleteFleetGitHub(ctx context.Context) error {
 		return nil
 	}
 	return err
+}
+
+// GetFleetLimits returns the owner's limits page's rows (SPEC "GET
+// /api/fleet/limits"): every account's plan windows, its email and payer, as
+// the dashboard reads them, for the desktop app to show the same lines.
+func (c *Client) GetFleetLimits(ctx context.Context) ([]dash.Row, error) {
+	var out struct {
+		Items []dash.Row `json:"items"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/api/fleet/limits", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
 }

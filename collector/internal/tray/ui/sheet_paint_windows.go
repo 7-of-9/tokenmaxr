@@ -616,6 +616,15 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 	case tray.RowFoot:
 		s.out(hdc, s.small, x0, mid(s.small), s.fit(hdc, s.small, l.Text, x1-x0), colOff)
 		return
+	case tray.RowLimits:
+		var chips []tray.Chip
+		for _, c := range l.Chips {
+			if c.Text != "" {
+				chips = append(chips, c)
+			}
+		}
+		s.paintChips(hdc, chips, col(6), x1, mid(s.small))
+		return
 	}
 
 	top := mid(s.text)
@@ -654,4 +663,70 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 	case tray.FoldClosed:
 		s.out(hdc, s.symbol, x+s.scale(6), mid(s.symbol), "▸", mark)
 	}
+}
+
+// paintChips draws an account's dashboard line (tray.LineOf) from x to at
+// most right, in the small face: the payer's code as a tag, the rest as
+// text with a dot between, each in its own colour. A chip that does not fit
+// is cut; those after it are left out.
+func (s *sheet) paintChips(hdc uintptr, chips []tray.Chip, x, right, top int32) {
+	const sep = " · "
+	pad := s.scale(5)
+	for i, c := range chips {
+		if x >= right {
+			return
+		}
+		if i > 0 && chips[i-1].Tone != tray.ChipTag && chips[i-1].Tone != tray.ChipTagOff {
+			x += s.out(hdc, s.small, x, top, s.fit(hdc, s.small, sep, right-x), colOff)
+		}
+		switch c.Tone {
+		case tray.ChipTag, tray.ChipTagOff:
+			border, ink := colPillLine, colPill
+			if c.Tone == tray.ChipTagOff {
+				border, ink = colRule, colOff
+			}
+			w := s.span(hdc, s.small, c.Text)
+			if x+w+2*pad > right {
+				return
+			}
+			s.round(hdc, rect{x, top - s.scale(2), x + w + 2*pad, top + s.small.height + s.scale(2)}, s.scale(4), border, colBg)
+			s.out(hdc, s.small, x+pad, top, c.Text, ink)
+			x += w + 2*pad + s.scale(8)
+			continue
+		}
+		text := s.fit(hdc, s.small, c.Text, right-x)
+		x += s.out(hdc, s.small, x, top, text, chipColor(c))
+		if text != c.Text {
+			return
+		}
+	}
+}
+
+// chipColor is a chip's ink: a level as the page's gauges colour it
+// (severityColor: green at 0, amber at 0.5, red at 1).
+func chipColor(c tray.Chip) uintptr {
+	switch c.Tone {
+	case tray.ChipDim:
+		return colMuted
+	case tray.ChipGood:
+		return colAccent
+	case tray.ChipWarn:
+		return colWarn
+	case tray.ChipBad:
+		return colError
+	case tray.ChipLevel:
+		v := min(1, max(0, c.Severity))
+		stops := [3][3]float64{{57, 211, 83}, {224, 173, 67}, {239, 68, 68}}
+		step := 0
+		if v >= 0.5 {
+			step = 1
+		}
+		blend := v*2 - float64(step)
+		var ch [3]uint8
+		for i := range ch {
+			ch[i] = uint8(stops[step][i] + (stops[step+1][i]-stops[step][i])*blend + 0.5)
+		}
+		return rgb(ch[0], ch[1], ch[2])
+	}
+	return colInk
 }
