@@ -552,6 +552,57 @@ func (r *Rollup) AddPrompt(p model.PromptRecord) {
 	r.dirty = true
 }
 
+// HasUsage reports whether usage event e would add nothing: its id is
+// counted, with values at least e's while it is live. A sealed date's ids
+// are gone, so an event dated there is never known (SealedAt says so).
+func (r *Rollup) HasUsage(e model.UsageEvent) bool {
+	if l, ok := r.live[e.ID]; ok {
+		tok := tokens{max(e.In, 0), max(e.CacheW, 0), max(e.CacheW1h, 0), max(e.CacheR, 0), max(e.Out, 0), max(e.Reasoning, 0)}
+		for i := range tok {
+			if tok[i] > l.T[i] {
+				return false
+			}
+		}
+		return true
+	}
+	chat := isChat(e.IDSource)
+	if !chat && r.sealed(localDate(e.TS, e.TZOffsetMin)) {
+		return false
+	}
+	_, ok := r.sets(chat, r.seen, r.chatSeen)[bucket(e.TS)][prefix(e.ID)]
+	return ok
+}
+
+// HasActivity reports whether activity event e would add nothing: counted,
+// and not a first sighting with usage of one counted without.
+func (r *Rollup) HasActivity(e model.ActivityEvent) bool {
+	chat := isChat(e.IDSource)
+	if !chat && r.sealed(localDate(e.TS, e.TZOffsetMin)) {
+		return false
+	}
+	k := prefix(e.ID)
+	if _, ok := r.sets(chat, r.seenA, r.chatSeenA)[bucket(e.TS)][k]; !ok {
+		return false
+	}
+	_, pending := r.noUsage[bucket(e.TS)][k]
+	return !e.HasUsage || !pending
+}
+
+// HasPrompt reports whether prompt record p would add nothing: counted, and
+// not the first sighting with a model of one counted without.
+func (r *Rollup) HasPrompt(p model.PromptRecord) bool {
+	chat := isChat(p.IDSource)
+	if !chat && r.sealed(localDate(p.TS, p.TZOffsetMin)) {
+		return false
+	}
+	k := prefix(p.ID)
+	if _, ok := r.sets(chat, r.seenP, r.chatSeenP)[bucket(p.TS)][k]; !ok {
+		return false
+	}
+	_, pending := r.noModel[bucket(p.TS)][k]
+	return p.Model == "" || !pending
+}
+
 // Settle retires live ids older than LiveWindow to the date sets and, after a
 // complete scan (no backfill pending anywhere), seals dates older than SealAge.
 func (r *Rollup) Settle(now time.Time, scanComplete bool) {

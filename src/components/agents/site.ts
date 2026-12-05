@@ -72,8 +72,10 @@ export interface TokensSite {
   ownerPages: Array<{ label: string; to: string }>
   /** The viewer's access to the owner's pages (a hook: call it on every render). */
   useOwner(): Owner
-  /** The header's controls, shown when the owner state asks for them. */
+  /** The sign-in controls, shown when the owner state asks for them. */
   Controls: ComponentType<{ owner: Owner }>
+  /** Where they go: the header (default) or, quietly, the site footer's line (d0m1.com; owner direction 5-Dec-2026). */
+  controlsIn?: 'header' | 'footer'
   agentsGate: OwnerGate
   /** The owner's data was refused: 401 signed out (locked), 403 not the owner (the wrong key). */
   onDenied?(status: 401 | 403): void
@@ -116,6 +118,7 @@ export const D0M1_SITE: TokensSite = {
   ownerPages: [{ label: 'Prompts', to: '/tokens/prompts' }, { label: 'Agents', to: '/tokens/agents' }],
   useOwner: useD0m1Owner,
   Controls: AuthControls,
+  controlsIn: 'footer',
   agentsGate: {
     title: 'Sign in to see the agents',
     forbiddenTitle: 'This account cannot see the agents',

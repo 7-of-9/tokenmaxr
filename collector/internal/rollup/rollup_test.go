@@ -984,3 +984,41 @@ func TestSalvageOfA0416FileCountsDesktopLinesOnce(t *testing.T) {
 		}
 	}
 }
+
+// Has* say whether an event would add nothing, for the weekly re-check's
+// first run (app/recheck.go); they change nothing.
+func TestHasSaysWhatWouldAddNothing(t *testing.T) {
+	r := New()
+	live := usage("aa01", now.Add(-time.Hour), 10, 5)
+	old := usage("aa02", now.Add(-48*time.Hour), 7, 1)
+	if r.HasUsage(live) || r.HasUsage(old) {
+		t.Fatal("unknown ids are not held")
+	}
+	r.AddUsage(live, now)
+	r.AddUsage(old, now)
+	if !r.HasUsage(live) || !r.HasUsage(usage("aa01", now.Add(-time.Hour), 8, 5)) || r.HasUsage(usage("aa01", now.Add(-time.Hour), 10, 6)) {
+		t.Fatal("a live id is held unless it grew")
+	}
+	if !r.HasUsage(old) {
+		t.Fatal("a settled id is held")
+	}
+	a := activity("bb01", now.Add(-48*time.Hour), false)
+	r.AddActivity(a)
+	if !r.HasActivity(a) || r.HasActivity(activity("bb01", now.Add(-48*time.Hour), true)) {
+		t.Fatal("a prompt counted without usage is not held once a sighting has it")
+	}
+	p := prompt("cc01", now.Add(-48*time.Hour), "", "x")
+	r.AddPrompt(p)
+	if !r.HasPrompt(p) || r.HasPrompt(prompt("cc01", now.Add(-48*time.Hour), "claude-x", "x")) {
+		t.Fatal("a prompt record counted without a model is not held once a sighting has it")
+	}
+	before := r.Rows()
+	r.HasUsage(usage("aa09", now, 1, 1))
+	if len(r.Rows()) != len(before) {
+		t.Fatal("Has changed the rollup")
+	}
+	r.Settle(now.Add(20*24*time.Hour), true)
+	if r.HasUsage(old) || r.HasActivity(a) || r.HasPrompt(p) {
+		t.Fatal("a sealed date's events are never held")
+	}
+}

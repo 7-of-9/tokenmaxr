@@ -3,7 +3,7 @@
 // (pages/dashboard/githubSource.ts). Both produce the same UsageResponse and limit rows, so the pages never know
 // which one they are showing.
 import { createContext, useContext } from 'react'
-import { LimitsDenied, type AccountActivity, type AccountTracking, type LimitRow } from './limits'
+import { LimitsDenied, parseTracking, type AccountActivity, type AccountTracking, type LimitRow } from './limits'
 import { readPromptCounts, type PromptCountsResponse } from './promptCounts'
 import type { UsageResponse } from './types'
 import { readUsageResponse, type UsageTransfer } from './usageResponse'
@@ -45,10 +45,13 @@ export interface UsageSource {
   /** Owner-only: how hard each account is working right now (GET /api/limits/activity); absent: not shown. */
   fetchActivity?(signal: AbortSignal): Promise<AccountActivity[]>
   /**
-   * Owner-only: keeps which accounts are tracked (the rest are in Other) on the server too (PUT /api/tracking), so
-   * the desktop app groups its accounts the same way (owner direction 2026-12-05); absent: kept in the browser only.
+   * Owner-only: which accounts are tracked (the rest are in Other), kept on the server too, so the desktop app and
+   * the owner's other browsers group them the same way (owner direction 2026-12-05); absent: kept in the browser
+   * only. loadTracking reads them (GET /api/tracking); saveTracking sets the choices given, keeps the others, and
+   * answers with them all (PUT /api/tracking).
    */
-  saveTracking?(choices: AccountTracking): Promise<void>
+  loadTracking?(): Promise<AccountTracking>
+  saveTracking?(choices: AccountTracking): Promise<AccountTracking>
 }
 
 /** The owner's public tokenmaxr dashboard on GitHub Pages: the same usage, published by the same collectors. */
@@ -98,6 +101,11 @@ export function apiSource(origin: string): UsageSource {
       const body = (await response.json()) as { items?: LimitRow[] }
       return Array.isArray(body.items) ? body.items : []
     },
+    async loadTracking() {
+      const response = await fetch('/api/tracking', { cache: 'no-store', headers: { Accept: 'application/json' } })
+      if (!response.ok) throw new Error(`The tracking API answered ${response.status}.`)
+      return parseTracking(JSON.stringify(((await response.json()) as { choices?: unknown }).choices ?? {}))
+    },
     async saveTracking(choices) {
       const response = await fetch('/api/tracking', {
         method: 'PUT', cache: 'no-store',
@@ -105,6 +113,7 @@ export function apiSource(origin: string): UsageSource {
         body: JSON.stringify({ choices }),
       })
       if (!response.ok) throw new Error(`The tracking API answered ${response.status}.`)
+      return parseTracking(JSON.stringify(((await response.json()) as { choices?: unknown }).choices ?? {}))
     },
     async fetchActivity(signal) {
       const response = await fetch('/api/limits/activity', { headers: { Accept: 'application/json' }, cache: 'no-store', signal })

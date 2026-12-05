@@ -180,7 +180,12 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 // synthSource emits one usage, activity and prompt event per line of a
 // synthetic log, attributing through env like the real parsers. With no
 // fixed path it reads <home>/synthetic.log of whichever home it scans.
-type synthSource struct{ path string }
+// synthSource dates its events an hour ago, or at at when it is set (a log's
+// lines keep their dates when read again).
+type synthSource struct {
+	path string
+	at   time.Time
+}
 
 func (s *synthSource) Name() string               { return model.SourceClaudeCode }
 func (s *synthSource) Provider() string           { return model.ProviderAnthropic }
@@ -208,6 +213,9 @@ func (s *synthSource) Parse(env *sources.Env, path string, cur sources.Cursor) (
 			continue
 		}
 		ts := time.Now().Add(-time.Hour)
+		if !s.at.IsZero() {
+			ts = s.at
+		}
 		acct, q := env.Attribute(s.Provider(), ts, "sess", sources.Hint{})
 		tz := env.TZOffsetMin(ts)
 		b.Usage = append(b.Usage, model.UsageEvent{ID: model.EventID("usage", "anthropic", "claude-code", line), Provider: "anthropic", Source: "claude-code",

@@ -221,6 +221,7 @@ func (a *App) GitHubLogin(ctx context.Context, ui GitHubLoginUI, label string) (
 	// every published total uses it, and rebuild the rollup from scratch.
 	if res.Rehash || local == nil {
 		st.Cursors = map[string]map[string]store.FileCursor{}
+		st.EndRecheck()
 	}
 	if res.Rehash {
 		os.Remove(paths.Rollup(a.Home))

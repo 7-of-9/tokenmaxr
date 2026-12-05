@@ -10,7 +10,12 @@
 // keys name accounts by email, as the limit rows' labels do; nothing public
 // reads them.
 //   GET /api/tracking   the owner's choices: { choices }
-//   PUT /api/tracking   { choices } replaces them (the page's whole set)
+//   PUT /api/tracking   { choices } sets those choices, keeping the others,
+//                       and answers with them all
+// A PUT names only what a page changed (or, once, the Other choices a
+// browser held before it first synced): until 2026-12-05 it replaced the
+// whole set, so opening the page in a second browser put back that
+// browser's own, older list (owner report 2026-12-05).
 import { error, json } from './http.js'
 import { resolveCtx } from './context.js'
 import { ownerDecision } from './auth.js'
@@ -46,16 +51,27 @@ export async function readTracking(store) {
   return (await readRow(store)).choices
 }
 
-async function writeTracking(store, choices) {
+/** The choices given, then the stored ones they do not name, within the bounds. */
+export function mergeTracking(stored, given) {
+  const out = normalizeTracking(given)
+  for (const [key, value] of Object.entries(normalizeTracking(stored))) {
+    if (Object.keys(out).length >= MAX_KEYS) break
+    if (!Object.hasOwn(out, key)) out[key] = value
+  }
+  return out
+}
+
+async function writeTracking(store, given) {
   const t = store.table('accounts')
-  const body = JSON.stringify(choices)
   for (let i = 0; i < RETRIES; i++) {
-    const { row } = await readRow(store)
-    const entity = { partitionKey: PK, rowKey: RK, json: body, updatedAt: new Date().toISOString() }
+    const { row, choices: stored } = await readRow(store)
+    const choices = mergeTracking(stored, given)
+    if (JSON.stringify(choices).length > MAX_JSON) return null
+    const entity = { partitionKey: PK, rowKey: RK, json: JSON.stringify(choices), updatedAt: new Date().toISOString() }
     try {
       if (row) await t.replace(entity, row.etag)
       else await t.create(entity)
-      return
+      return choices
     } catch (err) {
       if (!isStatus(err, 404, 409, 412)) throw err
     }
@@ -72,8 +88,7 @@ export async function handleTracking(req, rawCtx) {
   if (req.method !== 'PUT') return error(405, 'method not allowed')
   const raw = req.body?.choices
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return error(400, 'choices must be an object')
-  const choices = normalizeTracking(raw)
-  if (JSON.stringify(choices).length > MAX_JSON) return error(413, 'too many choices')
-  await writeTracking(ctx.store, choices)
+  const choices = await writeTracking(ctx.store, raw)
+  if (!choices) return error(413, 'too many choices')
   return json(200, { choices }, PRIVATE)
 }

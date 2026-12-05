@@ -531,8 +531,10 @@ console.log('limits.test.ts: ok')
     { ...seat, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H), org: 'o_personal', orgKind: 'personal', plan: 'Max (20x)' },
     { ...seat, id: 'b'.repeat(32), window: 'week', usedPercent: 10, resetsAt: iso(3 * 24 * H), org: 'o_team', orgKind: 'team', name: 'Example Org', plan: 'Team' },
     { ...seat, id: 'c'.repeat(32), window: 'resets', scope: 'Weekly', count: 2, resetsAt: iso(8 * 24 * H), org: 'o_team' },
+    // The plan's API credit from the same reading joins the same line.
+    { ...seat, id: 'd'.repeat(32), window: 'credit', scope: 'monthly', remaining: 20000, total: 20000, currency: 'USD', resetsAt: iso(10 * 24 * H), org: 'o_team' },
   ], NOW)
-  assert.deepEqual(joined.map((a) => [a.orgKind, resetCount(a)]).sort(), [['personal', 0], ['team', 2]])
+  assert.deepEqual(joined.map((a) => [a.orgKind, resetCount(a), a.credit?.remaining ?? 0]).sort(), [['personal', 0, 0], ['team', 2, 20000]])
   // Who reads an account's resets from claude.ai: one row per machine, the newest of each; a reader row adds no
   // reset, and a machine that stopped reading ("removed") is left out. Signed out, or quiet for over three hours, it
   // no longer counts as reading.

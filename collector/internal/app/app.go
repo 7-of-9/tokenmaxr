@@ -41,6 +41,9 @@ var ErrNotEnrolled = errors.New("this machine is not set up: run `" + buildinfo.
 type App struct {
 	Home    string
 	Version string
+	// recheck is the weekly re-check under way in the running tick (nil
+	// otherwise).
+	recheck *recheck
 	// BuildTime is the release build time (RFC 3339 UTC), "" for dev builds.
 	BuildTime string
 	UserHome  string

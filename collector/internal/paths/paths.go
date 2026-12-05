@@ -120,6 +120,10 @@ func ClaudeSite(home string) string { return filepath.Join(Quota(home), "claude-
 // (internal/rollup).
 func Rollup(home string) string { return filepath.Join(home, "rollup.json") }
 
+// Sent is what each event was like when it was queued for the server
+// (internal/sentlog), for the weekly re-check.
+func Sent(home string) string { return filepath.Join(home, "sent.bin") }
+
 func QuotaWork(home string) string { return filepath.Join(Quota(home), "work") }
 
 // WebClaude and ChromeExtension are where collector 0.4.16's Claude Web

@@ -18,6 +18,7 @@ import (
 	"github.com/7-of-9/tokenmaxr/collector/internal/recent"
 	"github.com/7-of-9/tokenmaxr/collector/internal/rollup"
 	"github.com/7-of-9/tokenmaxr/collector/internal/scan"
+	"github.com/7-of-9/tokenmaxr/collector/internal/sentlog"
 	"github.com/7-of-9/tokenmaxr/collector/internal/selfupdate"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources"
 	"github.com/7-of-9/tokenmaxr/collector/internal/store"
@@ -173,16 +174,29 @@ func (a *App) Tick(ctx context.Context, o TickOptions) (TickReport, error) {
 		st.Cursors = map[string]map[string]store.FileCursor{}
 		st.AttribVersion = evidence.AttribVersion
 		st.LastFullReparse = start
+		st.EndRecheck()
 	}
 
-	// Weekly full reparse (the first backfill counts as the first one).
+	// Weekly full reparse (the first backfill counts as the first one): a
+	// re-check that queues only what is new or changed (recheck).
 	if st.LastFullReparse.IsZero() {
 		st.LastFullReparse = start
 	} else if start.Sub(st.LastFullReparse) >= fullReparseEvery {
 		a.Log.Printf("scan: weekly full reparse")
 		st.Cursors = map[string]map[string]store.FileCursor{}
+		st.Recheck, st.RecheckBefore = true, time.Time{}
+		if !st.SentLog {
+			// No full record of what was queued yet: what the last full
+			// send read went then.
+			st.RecheckBefore = st.LastFullReparse.Add(-recheckMargin)
+		}
 		st.LastFullReparse = start
 	}
+	a.recheck = nil
+	if st.Recheck && ob != nil {
+		a.recheck = a.startRecheck(st, ru)
+	}
+	defer func() { a.recheck = nil }()
 
 	// Fresh quota meters from the installed clients, just before the scan
 	// reads them, so a provider's new reading uploads this tick.
@@ -262,6 +276,9 @@ func (a *App) Tick(ctx context.Context, o TickOptions) (TickReport, error) {
 		}
 		if rep.Queued > 0 || !stats.Complete {
 			a.Log.Printf("scan: %d events queued, complete=%v", rep.Queued, stats.Complete)
+		}
+		if rc := a.recheck; rc != nil && stats.Complete {
+			a.endRecheck(st, rc)
 		}
 		if o.Progress != nil {
 			o.Progress(TickProgress{Phase: "scanning", Recent: win.Clone()})
@@ -542,12 +559,21 @@ func (a *App) persist(ob *outbox.Outbox, cfg *store.Config, since *scan.Bound, b
 			out.Prompts = append(out.Prompts, capPrompt(p))
 		}
 	}
+	queued := out.Len()
 	if ob != nil {
-		for _, chunk := range out.Split(outboxFileEvents) {
+		// What goes to the server: during the weekly re-check, only what is
+		// new or changed since it was queued (recheck.filter).
+		send, recs := a.recheck.filter(out)
+		for _, chunk := range send.Split(outboxFileEvents) {
 			if _, err := ob.Write(chunk); err != nil {
 				return 0, err
 			}
 		}
+		a.recheck.queued(recs)
+		if err := sentlog.Append(paths.Sent(a.Home), recs); err != nil {
+			a.Log.Printf("sent: %v", err)
+		}
+		queued = send.Len()
 	}
 	// The rollup is saved here, before the scan commits the cursors of the
 	// files these events came from, so a crash never loses them.
@@ -580,7 +606,7 @@ func (a *App) persist(ob *outbox.Outbox, cfg *store.Config, since *scan.Bound, b
 			win.Add(e, now)
 		}
 	}
-	return out.Len(), nil
+	return queued, nil
 }
 
 const truncMarker = "\n[... truncated by the collector]"

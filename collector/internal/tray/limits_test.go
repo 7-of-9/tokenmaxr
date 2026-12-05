@@ -148,3 +148,36 @@ func TestAccountsGrouped(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// In each list, the accounts in use (a quota reading in the last two hours)
+// come first in the order given, then the rest, most recently read first.
+func TestAccountsByUse(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	read := func(ago time.Duration) dash.Account {
+		return dash.Account{Provider: "anthropic", Week: &dash.Meter{ObservedAt: now.Add(-ago)}}
+	}
+	sum := func(other bool, ago time.Duration) AccountSummary {
+		s := SummaryOf([]dash.Account{read(ago)}, now)
+		s.Other = other
+		return s
+	}
+	if s := sum(false, 10*time.Minute); !s.InUse || !s.Recent.Equal(now.Add(-10*time.Minute)) {
+		t.Fatalf("read ten minutes ago: %+v", s)
+	}
+	if s := SummaryOf([]dash.Account{{Provider: "anthropic"}}, now); s.InUse || !s.Recent.IsZero() {
+		t.Fatalf("never read: %+v", s)
+	}
+	sums := []AccountSummary{
+		sum(false, 3*24*time.Hour), // a: tracked, read 3 days ago
+		{},                         // b: tracked, never read
+		sum(false, 20*time.Minute), // c: tracked, in use
+		sum(true, 5*time.Hour),     // d: Other, read 5 hours ago
+		sum(false, 5*time.Hour),    // e: tracked, read 5 hours ago
+		sum(true, 30*time.Minute),  // f: Other, in use
+		sum(false, 5*time.Minute),  // g: tracked, in use
+	}
+	got := grouped(len(sums), func(i int) AccountSummary { return sums[i] })
+	if want := []int{2, 6, 4, 0, 1, -1, 5, 3}; !slices.Equal(got, want) {
+		t.Fatalf("order %v, want %v", got, want)
+	}
+}

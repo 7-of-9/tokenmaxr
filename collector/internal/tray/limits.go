@@ -46,7 +46,19 @@ type Chip struct {
 type AccountSummary struct {
 	Payer, API, Resets Chip
 	Other              bool
+	// Recent is the newest reading of its quota (session, week or a model's
+	// week). A collector reads only the account its tool is signed in to on
+	// that machine, about every ten minutes, so InUse (read within
+	// inUseWithin) is an account signed in somewhere now. Within the tracked
+	// and the Other lists, those in use come first, then the rest, most
+	// recently read first (owner direction 2026-12-05: "sort them by most
+	// recently used ... within each provider").
+	Recent time.Time
+	InUse  bool
 }
+
+// inUseWithin is how recent a quota reading makes an account in use.
+const inUseWithin = 2 * time.Hour
 
 // The summary's places in a row's Chips.
 const (
@@ -90,6 +102,11 @@ func SummaryOf(lines []dash.Account, now time.Time) AccountSummary {
 				s.API.Tone = ChipWarn
 			}
 		}
+		for _, m := range append([]dash.Meter{deref(a.Session), deref(a.Week)}, a.Scoped...) {
+			if m.ObservedAt.After(s.Recent) {
+				s.Recent = m.ObservedAt
+			}
+		}
 		count += dash.ResetCount(a)
 		for _, h := range a.Resets {
 			atLeast = atLeast || h.AtLeast
@@ -102,6 +119,7 @@ func SummaryOf(lines []dash.Account, now time.Time) AccountSummary {
 			read = read || a.Provider == "anthropic" && r.State == dash.ReaderOK
 		}
 	}
+	s.InUse = !s.Recent.IsZero() && now.Sub(s.Recent) < inUseWithin
 	switch {
 	case atLeast:
 		s.Resets = Chip{Text: fmt.Sprintf("%d+ resets", max(count, 1)), Tone: ChipGood}
@@ -144,4 +162,11 @@ func (s AccountSummary) tagged(name string) string {
 		return name
 	}
 	return "[" + s.Payer.Text + "] " + name
+}
+
+func deref(m *dash.Meter) dash.Meter {
+	if m == nil {
+		return dash.Meter{}
+	}
+	return *m
 }

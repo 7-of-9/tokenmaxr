@@ -681,9 +681,11 @@ function attachLegacy(row: LimitRow, groups: AwareGroup[]): string | undefined {
   if (!row.acct) return undefined
   const mine = groups.filter((g) => g.rows[0].provider === row.provider && g.accts.has(row.acct))
   if (!mine.length) return undefined
-  // A reading taken outside the login (the Claude website's reset list, for an account Claude Code is not signed in
-  // to on that machine) names the organisation by its hash only: it joins the login's account of that organisation.
-  if (row.window === 'resets' && row.org) {
+  // A reading taken outside the login (the Claude website's reset list and the plan's API credit, for an account
+  // Claude Code is not signed in to on that machine) names the organisation by its hash only: it joins the login's
+  // account of that organisation (owner report 2026-12-05: the API credit sat on a line of its own, apart from the
+  // same account's resets).
+  if ((row.window === 'resets' || row.window === 'credit') && row.org) {
     const same = mine.find((g) => g.rows.some((r) => r.org === row.org))
     if (same) return same.key
   }

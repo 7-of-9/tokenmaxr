@@ -93,6 +93,10 @@ func (a *App) enrolWith(ctx context.Context, server, label, invite string, k []b
 	if st != nil {
 		if (firstServer && len(st.Cursors) > 0) || rehash {
 			st.Cursors = map[string]map[string]store.FileCursor{}
+			st.EndRecheck()
+		}
+		if firstServer {
+			a.forgetSent(st)
 		}
 		if rehash {
 			os.Remove(paths.Rollup(a.Home))

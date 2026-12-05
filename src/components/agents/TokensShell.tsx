@@ -110,7 +110,7 @@ const TokensShell = ({ crumbs, className = '', children }: TokensShellProps) => 
               </span>
             )}
           </nav>
-          {owner.controls && (
+          {owner.controls && site.controlsIn !== 'footer' && (
             <div className="tokens-auth">
               <Controls owner={owner} />
             </div>
@@ -118,7 +118,7 @@ const TokensShell = ({ crumbs, className = '', children }: TokensShellProps) => 
         </div>
       )}
       <main className={`agents-page ${className}`.trim()}>{children}</main>
-      <Footer />
+      <Footer bar extra={owner.controls && site.controlsIn === 'footer' ? <Controls owner={owner} /> : undefined} />
     </div>
   )
 }

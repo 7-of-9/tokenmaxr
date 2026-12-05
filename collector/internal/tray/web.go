@@ -218,7 +218,7 @@ func WebRows(w WebSection) []PanelLine {
 	}
 	text := Align(cells, cols)
 	out := make([]PanelLine, 0, len(w.Accounts)+2)
-	for _, i := range grouped(len(w.Accounts), func(i int) bool { return w.Accounts[i].Summary.Other }) {
+	for _, i := range grouped(len(w.Accounts), func(i int) AccountSummary { return w.Accounts[i].Summary }) {
 		if i < 0 {
 			out = append(out, otherHeading())
 			continue
@@ -319,7 +319,7 @@ func OtherRows(w WebSection, provider string) []PanelLine {
 			cells[i] = []string{a.Summary.tagged(clip(strings.TrimSpace(a.Name), webNameMax)), a.Summary.figures()}
 		}
 		text := Align(cells, []Col{{}, {Right: true, Gap: "   "}})
-		for _, i := range grouped(len(p.Accounts), func(i int) bool { return p.Accounts[i].Summary.Other }) {
+		for _, i := range grouped(len(p.Accounts), func(i int) AccountSummary { return p.Accounts[i].Summary }) {
 			if i < 0 {
 				out = append(out, otherHeading())
 				continue
@@ -334,19 +334,36 @@ func OtherRows(w WebSection, provider string) []PanelLine {
 }
 
 // grouped is the order n accounts are listed in (owner direction 2026-12-05:
-// "active on top, inactive under"): those the page tracks first, then, after
-// a -1 for the Other heading, those in its Other list, each group in the
-// order given.
-func grouped(n int, other func(int) bool) []int {
+// "active on top, inactive under"; "sort them by most recently used ...
+// within each provider"): those the page tracks first, then, after a -1 for
+// the Other heading, those in its Other list. In each, the accounts in use
+// (signed in to their tool somewhere now) come first, in the order given,
+// then the rest, most recently read first.
+func grouped(n int, sum func(int) AccountSummary) []int {
 	order := make([]int, 0, n+1)
 	var rest []int
 	for i := range n {
-		if other(i) {
+		if sum(i).Other {
 			rest = append(rest, i)
 		} else {
 			order = append(order, i)
 		}
 	}
+	byUse := func(x, y int) int {
+		a, b := sum(x), sum(y)
+		switch {
+		case a.InUse != b.InUse:
+			if a.InUse {
+				return -1
+			}
+			return 1
+		case a.InUse:
+			return 0
+		}
+		return b.Recent.Compare(a.Recent)
+	}
+	slices.SortStableFunc(order, byUse)
+	slices.SortStableFunc(rest, byUse)
 	if len(rest) > 0 {
 		order = append(append(order, -1), rest...)
 	}

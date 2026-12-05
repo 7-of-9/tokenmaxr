@@ -15,7 +15,7 @@ export default function AuthGate({ title, description, forbidden = false, hint, 
     <section className="agents-panel agents-auth-gate">
       <h2>{title}</h2>
       <p className="agents-muted">{description}</p>
-      {children ?? <p className="agents-muted">{hint ?? (forbidden ? 'Use Sign out in the header, then sign in with the owner account.' : 'Use Sign in with GitHub in the header to continue.')}</p>}
+      {children ?? <p className="agents-muted">{hint ?? (forbidden ? 'Use sign out, at the foot of the page, then sign in with the owner account.' : 'Use sign in, at the foot of the page, to continue.')}</p>}
     </section>
   )
 }

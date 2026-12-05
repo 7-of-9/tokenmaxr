@@ -636,13 +636,20 @@ func TestResetsAndCredit(t *testing.T) {
 		seat("c", func(r *Row) {
 			r.Window, r.Scope, r.Count, r.ResetsAt, r.Org = "resets", "Weekly", n(2), iso(8*24*hour), "o_team"
 		}),
+		// The plan's API credit from the same reading joins the same line.
+		seat("d", func(r *Row) {
+			r.Window, r.Scope, r.Remaining, r.Total, r.Currency, r.ResetsAt, r.Org = "credit", "monthly", f(20000), f(20000), "USD", iso(10*24*hour), "o_team"
+		}),
 	}, now)
-	counts := map[string]int{}
+	counts, credit := map[string]int{}, map[string]int64{}
 	for _, a := range joined {
 		counts[a.OrgKind] = ResetCount(a)
+		if a.Credit != nil {
+			credit[a.OrgKind] = a.Credit.Remaining
+		}
 	}
-	if len(joined) != 2 || counts["personal"] != 0 || counts["team"] != 2 {
-		t.Errorf("joined = %v", counts)
+	if len(joined) != 2 || counts["personal"] != 0 || counts["team"] != 2 || len(credit) != 1 || credit["team"] != 20000 {
+		t.Errorf("joined = %v, credit %v", counts, credit)
 	}
 }
 

@@ -778,6 +778,7 @@ func (a *App) SetServer(ctx context.Context, server, join string) error {
 	if !wasOn || cfg.Endpoint != server {
 		// Nothing was queued for this server: it gets the whole history.
 		st.Cursors = map[string]map[string]store.FileCursor{}
+		a.forgetSent(st)
 	}
 	cfg.Endpoint, cfg.ServerOff = server, false
 	if err := store.SaveConfig(a.Home, cfg); err != nil {

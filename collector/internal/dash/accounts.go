@@ -767,11 +767,12 @@ func attachLegacy(r Row, groups []awareGroup) (string, bool) {
 	if len(mine) == 0 {
 		return "", false
 	}
-	// A reading taken outside the login (the Claude website's reset list,
-	// for an account Claude Code is not signed in to on that machine) names
-	// the organisation by its hash only: it joins the login's account of
-	// that organisation.
-	if r.Window == "resets" && r.Org != "" {
+	// A reading taken outside the login (the Claude website's reset list and
+	// the plan's API credit, for an account Claude Code is not signed in to
+	// on that machine) names the organisation by its hash only: it joins the
+	// login's account of that organisation (owner report 2026-12-05: the API
+	// credit sat on a line of its own, apart from the same account's resets).
+	if (r.Window == "resets" || r.Window == "credit") && r.Org != "" {
 		for _, g := range mine {
 			if slices.ContainsFunc(g.rows, func(x Row) bool { return x.Org == r.Org }) {
 				return g.key, true

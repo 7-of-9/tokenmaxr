@@ -385,6 +385,12 @@ type Backoff struct {
 	Limit int `json:"limit"`
 }
 
+// EndRecheck ends a weekly re-check: called when it is done, and when all
+// history is read again for another reason, which sends everything.
+func (s *State) EndRecheck() {
+	s.Recheck, s.RecheckBefore = false, time.Time{}
+}
+
 // State is state.json, written atomically.
 // LimitsSent returns the queued-limits map, creating it.
 func (s *State) LimitsSent() map[string]string {
@@ -425,6 +431,16 @@ type State struct {
 	LastTickMs      int64     `json:"lastTickMs"`
 	LastScan        time.Time `json:"lastScan"`
 	LastFullReparse time.Time `json:"lastFullReparse"`
+	// Recheck: the weekly full reparse is under way and queues only events
+	// that are new or changed since they were queued (internal/sentlog);
+	// RecheckBefore is when the full send before it began, less a margin:
+	// with no record yet, an event dated before it went then. Any other
+	// re-read of all history clears it and sends everything.
+	Recheck       bool      `json:"recheck,omitempty"`
+	RecheckBefore time.Time `json:"recheckBefore,omitempty"`
+	// SentLog: the record of what was queued holds every event (a re-check
+	// has written it whole), so a re-check goes by it alone.
+	SentLog         bool      `json:"sentLog,omitempty"`
 	LastConfigCheck time.Time `json:"lastConfigCheck"`
 	LastHeartbeat   time.Time `json:"lastHeartbeat"`
 	LastUploadOK    time.Time `json:"lastUploadOk"`

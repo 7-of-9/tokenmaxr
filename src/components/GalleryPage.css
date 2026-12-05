@@ -243,7 +243,7 @@
   width: calc(100% + 4rem);  /* Full viewport width */
   text-align: center;
   padding: 12px;  /* 12px all sides on larger screens */
-  background: rgba(0, 255, 65, 0.05);
+  background: none;  /* no green tint behind the title (owner direction 4-Dec-2026) */
   border: none;  /* Remove border for flat appearance */
   border-bottom: 1px solid rgba(0, 255, 65, 0.2);  /* Only bottom border like navbar */
   border-radius: 0;  /* Flat rectangular panel */
@@ -260,7 +260,7 @@
 }
 
 .directory-title-bar[style*="pointer"]:hover {
-  background: rgba(0, 255, 65, 0.1);
+  background: none;
   border-bottom-color: rgba(0, 255, 65, 0.4);
   box-shadow: none;  /* Keep flat appearance on hover */
 }
@@ -320,6 +320,25 @@
   text-shadow: 0 0 5px rgba(255, 255, 255, 0.2);
 }
 
+/* the subtitle and the links on one line, centred, wrapping only when they must */
+.directory-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.6rem 1.2rem;
+  margin-top: 0.75rem;
+}
+
+.directory-meta > .directory-subtitle,
+.directory-meta > .directory-links {
+  margin: 0;
+}
+
+.directory-meta > .directory-links {
+  gap: 0.8rem;
+}
+
 .directory-links {
   display: flex;
   justify-content: center;
@@ -333,7 +352,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #44ccff;
+  color: rgba(255, 255, 255, 0.88);  /* white, not cyan (owner direction 4-Dec-2026) */
   font-family: var(--mono-font-1);
   font-size: 0.9rem;
   line-height: 1.1;
@@ -341,10 +360,10 @@
   padding: 0.4rem 0.8rem;
   min-height: 2.25rem;
   border-radius: 6px;
-  border: 1px solid rgba(68, 204, 255, 0.3);
-  background: rgba(68, 204, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: none;
   transition: all 0.3s ease;
-  text-shadow: 0 0 5px rgba(68, 204, 255, 0.3);
+  text-shadow: none;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -353,12 +372,11 @@
 }
 
 .directory-link:hover {
-  background: rgba(68, 204, 255, 0.15);
-  border-color: rgba(68, 204, 255, 0.6);
-  text-shadow: 
-    0 0 10px rgba(68, 204, 255, 0.6),
-    0 0 20px rgba(68, 204, 255, 0.3);
-  box-shadow: 0 4px 12px rgba(68, 204, 255, 0.2);
+  color: #fff;
+  background: rgba(0, 255, 65, 0.06);
+  border-color: rgba(0, 255, 65, 0.55);
+  text-shadow: 0 0 8px rgba(0, 255, 65, 0.45);
+  box-shadow: none;
 }
 .gallery-container {
   width: 100%;

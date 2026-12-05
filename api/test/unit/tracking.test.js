@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { memoryStore } from '../../src/lib/tables.js'
-import { handleTracking, normalizeTracking } from '../../src/lib/tracking.js'
+import { handleTracking, mergeTracking, normalizeTracking } from '../../src/lib/tracking.js'
 import { handleFleetLimits } from '../../src/lib/fleet-limits.js'
 import { createInvite, handleEnroll } from '../../src/lib/enroll.js'
 import { principal, KFP } from '../fixtures.js'
@@ -25,6 +25,12 @@ test('the owner saves and reads the choices; nobody else does', async () => {
   assert.deepEqual(put.jsonBody.choices, choices)
   assert.deepEqual((await call(store, 'GET', owner)).jsonBody, { choices })
   assert.equal((await call(store, 'PUT', owner, { choices: [] })).status, 400)
+  // A save names what changed and keeps the rest: a second browser's page
+  // does not put back its own older list (owner report 2026-12-05).
+  const moved = await call(store, 'PUT', owner, { choices: { '["anthropic","email","one@example.com","personal"]': false } })
+  assert.deepEqual(moved.jsonBody.choices, { ...choices, '["anthropic","email","one@example.com","personal"]': false })
+  await call(store, 'PUT', owner, { choices: { '["anthropic","email","one@example.com","personal"]': true } })
+  assert.deepEqual((await call(store, 'GET', owner)).jsonBody, { choices })
   assert.equal((await call(store, 'POST', owner, { choices })).status, 405)
 
   // An enrolled machine gets them with the limit rows.
@@ -40,4 +46,10 @@ test('choices are bounded', () => {
   assert.equal(Object.keys(normalizeTracking(many)).length, 500)
   assert.deepEqual(normalizeTracking({ ['x'.repeat(401)]: true, ok: false }), { ok: false })
   assert.deepEqual(normalizeTracking(null), {})
+  // A merge keeps what is given first, then as many of the stored as fit.
+  const full = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`k${i}`, true]))
+  const merged = mergeTracking(full, { k3: false, fresh: false })
+  assert.equal(Object.keys(merged).length, 500)
+  assert.equal(merged.k3, false)
+  assert.equal(merged.fresh, false)
 })

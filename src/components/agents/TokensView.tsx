@@ -319,7 +319,7 @@ const TokensView = () => {
 
       <footer className="agents-foot">
         <CollectorLink href={source.collectorHref}>Counted by tokenmaxr</CollectorLink>
-        {source.publicHref && <span> · <a href={source.publicHref} target="_blank" rel="noopener noreferrer">Public page on GitHub ↗</a></span>}
+        {source.publicHref && <span> · <a href={source.publicHref} target="_blank" rel="noopener noreferrer">Public page on GitHub</a></span>}
         <span> · {mock ? 'Mock data (no API)' : source.label}</span>
         {(data?.accountUsagePending ?? 0) > 0 && <span role="status"> · Account history: {plural(data!.accountUsagePending!, 'day')} awaiting reconciliation</span>}
         {(data?.accountUsageConflicts ?? 0) > 0 && <span role="status"> · Some account history excluded: totals conflict with local records</span>}

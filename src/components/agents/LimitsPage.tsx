@@ -50,18 +50,36 @@ function useTracking(accounts: Account[], mock: boolean, prefs: SitePrefs) {
     } catch { setSaveFailed(true) }
   }, [key, stored, prefs])
   useEffect(() => prefs.subscribe(key, value => setStored({ key, choices: parseTracking(value) })), [key, prefs])
-  // The server keeps the same choices for the desktop app (a second after the last change; a failure is retried
-  // with the next change or visit).
-  const saveTracking = useUsageSource().saveTracking
+  // The server keeps the choices for the desktop app and the owner's other browsers. Each change goes up on its own
+  // and the server keeps the rest (until 2026-12-05 each visit sent this browser's whole list, so opening the page in
+  // a second browser put back that browser's older list; owner report 2026-12-05). On a visit the server's choices
+  // win; before a browser's first sync, its own Other choices go up first (an account in Other is always the owner's
+  // choice; a tracked one may only be the default).
+  const { loadTracking, saveTracking } = useUsageSource()
   useEffect(() => {
-    if (mock || stored.key !== key || !saveTracking || Object.keys(stored.choices).length === 0) return
-    const timer = window.setTimeout(() => { saveTracking(stored.choices).catch(() => undefined) }, 1000)
-    return () => window.clearTimeout(timer)
-  }, [key, stored, mock, saveTracking])
-  const setTracked = (account: Account, tracked: boolean) => setStored(previous => ({
-    key,
-    choices: { ...(previous.key === key ? previous.choices : readTracking(prefs, key)), [accountTrackingKey(account)]: tracked },
-  }))
+    if (mock || !loadTracking || !saveTracking) return
+    let live = true
+    const synced = `${key}.synced`
+    ;(async () => {
+      const server = await loadTracking()
+      const local = readTracking(prefs, key)
+      let all = server
+      let first = true
+      try { first = prefs.get(synced) !== '1' } catch { /* storage refused: again next visit */ }
+      if (first) {
+        const others = Object.fromEntries(Object.entries(local).filter(([k, v]) => v === false && server[k] !== false))
+        if (Object.keys(others).length) all = await saveTracking(others)
+        try { prefs.set(synced, '1') } catch { /* again next visit */ }
+      }
+      if (live) setStored(previous => ({ key, choices: { ...(previous.key === key ? previous.choices : local), ...all } }))
+    })().catch(() => undefined)
+    return () => { live = false }
+  }, [key, mock, prefs, loadTracking, saveTracking])
+  const setTracked = (account: Account, tracked: boolean) => {
+    const changed = { [accountTrackingKey(account)]: tracked }
+    setStored(previous => ({ key, choices: { ...(previous.key === key ? previous.choices : readTracking(prefs, key)), ...changed } }))
+    if (!mock && saveTracking) saveTracking(changed).catch(() => undefined)
+  }
   return { choices, setTracked, saveFailed }
 }
 
