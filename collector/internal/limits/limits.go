@@ -702,8 +702,19 @@ const ReaderScope = "reader"
 
 // CreditMonthly is the scope of a "credit" row that is a plan's monthly API
 // credit as claude.ai's billing page shows it: the month's amount, not what
-// is left of it (claudeSiteResets).
-const CreditMonthly = "monthly"
+// is left of it (claudeSiteResets). Its status is CreditConsoleSignedOut
+// while the profile that read it is not signed in to the Console, so what is
+// left is not known.
+const (
+	CreditMonthly          = "monthly"
+	CreditConsoleSignedOut = "console-signed-out"
+)
+
+// CreditLeft is the scope of a "credit" row that is what the Console says is
+// left of the plan's API credit (owner direction 2026-12-06: "I want to know
+// how much is left"): remaining and the amount granted, in minor units,
+// lapsing at resetsAt (accountusage.ClaudeConsoleCredit).
+const CreditLeft = "left"
 
 // claudeSiteResets adds, to the Claude rows, the unused limit resets that
 // the Claude website's usage page lists (accountusage.RefreshClaudeWeb): one
@@ -779,7 +790,34 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 			if c.NextGrantAt != nil && c.NextGrantAt.After(now) {
 				x.ResetsAt = c.NextGrantAt
 			}
+			left := r.Console
+			if left != nil && left.State == accountusage.ConsoleSignedOut {
+				x.Status = CreditConsoleSignedOut
+			}
 			rows = append(rows, x)
+			if left != nil && left.State == accountusage.ConsoleOK && left.Remaining >= 0 && left.Remaining <= maxCreditMinor &&
+				left.Granted >= left.Remaining && left.Granted <= maxCreditMinor && !left.ObservedAt.IsZero() && !left.ObservedAt.After(now.Add(2*time.Minute)) {
+				// What the Console says is left: the plan's grants that have
+				// not expired, together; none left of none granted is the
+				// month's amount spent.
+				remaining, granted := left.Remaining, left.Granted
+				if granted == 0 {
+					granted = c.Monthly
+				}
+				y := row(CreditLeft)
+				y.ID = orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, acct, org, "credit", CreditLeft)
+				y.Window, y.Remaining, y.Total, y.Currency, y.ObservedAt = "credit", &remaining, &granted, c.Currency, left.ObservedAt
+				if left.Currency != "" {
+					y.Currency = left.Currency
+				}
+				switch {
+				case left.ExpiresAt != nil && left.ExpiresAt.After(now) && left.ExpiresAt.Sub(now) < maxResetExpiry:
+					y.ResetsAt = left.ExpiresAt
+				case x.ResetsAt != nil:
+					y.ResetsAt = x.ResetsAt
+				}
+				rows = append(rows, y)
+			}
 		}
 		for _, held := range r.Resets {
 			kind := sanitize(held.Kind)

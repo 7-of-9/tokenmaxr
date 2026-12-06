@@ -132,6 +132,19 @@ type Credit struct {
 	// it (scope "monthly"): Remaining is the month's amount, not what is
 	// left of it.
 	Monthly bool
+	// ConsoleSignedOut: Monthly, and the collector's profile for the account
+	// is not signed in to the Console, so what is left is not known (status
+	// "console-signed-out", collector 0.4.49).
+	ConsoleSignedOut bool
+	// Plan: what is left as the Console says it (scope "left"), with the
+	// plan's monthly amount and its next grant, when known.
+	Plan *CreditPlan
+}
+
+// CreditPlan is the plan's monthly API credit beside what is left of it.
+type CreditPlan struct {
+	Amount      int64
+	NextGrantAt *time.Time
 }
 
 // Extra is pay-as-you-go use past the plan, when the tool reports it.
@@ -504,11 +517,39 @@ func resetReaders(rows []Row, now time.Time) []Reader {
 
 var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
-// apiCredit is the newest API credit reading; none once it has expired (the
-// next grant arrives with the next reading).
+// apiCredit is the account's API credit (limits.ts apiCredit): what the
+// Console says is left (scope "left") when it has said it, unless a
+// collector's profile has been signed out of the Console since and no
+// machine has said what is left for ReaderStaleAfter (another machine that
+// reads the account may still be signed in there); else the newest other
+// reading (the plan's monthly amount). None once it has expired (the next
+// grant arrives with the next reading).
 func apiCredit(rows []Row, now time.Time) *Credit {
-	r, ok := newestRow(filterRows(rows, func(r Row) bool { return r.Window == "credit" }))
-	if !ok || r.Remaining == nil || !finite(*r.Remaining) || *r.Remaining < 0 {
+	credits := filterRows(rows, func(r Row) bool { return r.Window == "credit" })
+	monthly, hasMonthly := newestRow(filterRows(credits, func(r Row) bool { return r.Scope == "monthly" }))
+	left, hasLeft := newestRow(filterRows(credits, func(r Row) bool { return r.Scope == "left" }))
+	signedOutSince := hasMonthly && monthly.Status == "console-signed-out" &&
+		(!hasLeft || timeOrZero(monthly.ObservedAt).Sub(timeOrZero(left.ObservedAt)) > ReaderStaleAfter)
+	var shown *Credit
+	if hasLeft && !signedOutSince {
+		shown = creditOf(left, now)
+	}
+	if shown == nil {
+		if r, ok := newestRow(filterRows(credits, func(r Row) bool { return r.Scope != "left" })); ok {
+			shown = creditOf(r, now)
+		}
+	}
+	if shown != nil && !shown.Monthly && hasMonthly && monthly.Remaining != nil && finite(*monthly.Remaining) && *monthly.Remaining > 0 {
+		shown.Plan = &CreditPlan{Amount: int64(math.Round(*monthly.Remaining))}
+		if next := parseTimeP(monthly.ResetsAt); next != nil && next.After(now) {
+			shown.Plan.NextGrantAt = next
+		}
+	}
+	return shown
+}
+
+func creditOf(r Row, now time.Time) *Credit {
+	if r.Remaining == nil || !finite(*r.Remaining) || *r.Remaining < 0 {
 		return nil
 	}
 	expires := parseTimeP(r.ResetsAt)
@@ -516,7 +557,7 @@ func apiCredit(rows []Row, now time.Time) *Credit {
 		return nil
 	}
 	c := &Credit{Key: r.ID, Remaining: int64(math.Round(*r.Remaining)), Currency: "USD", ExpiresAt: expires, ObservedAt: timeOrZero(r.ObservedAt),
-		Monthly: r.Scope == "monthly"}
+		Monthly: r.Scope == "monthly", ConsoleSignedOut: r.Scope == "monthly" && r.Status == "console-signed-out"}
 	if r.Total != nil && finite(*r.Total) && *r.Total >= *r.Remaining {
 		t := int64(math.Round(*r.Total))
 		c.Total = &t

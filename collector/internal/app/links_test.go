@@ -38,6 +38,17 @@ func TestParseSignInLink(t *testing.T) {
 			t.Errorf("%.60s: %q %+v %v", c.link, email, line, err)
 		}
 	}
+	// A Console link takes the same query; it is not a sign-in link.
+	kind, email, line, err := parseLink("tokenmaxr://claude-console?email=dom%40example.com&acct=a_01&org=a_02&kind=personal")
+	if err != nil || kind != consoleLink || email != "dom@example.com" || line.Acct != "a_01" || line.Org != "a_02" || line.Kind != "personal" {
+		t.Errorf("console link: %q %q %+v %v", kind, email, line, err)
+	}
+	if _, _, err := ParseSignInLink("tokenmaxr://claude-console?acct=a_01"); err == nil {
+		t.Error("a Console link read as a sign-in link")
+	}
+	if _, _, _, err := parseLink("tokenmaxr://claude-console?email=not-an-email"); err == nil {
+		t.Error("a bad Console link was read")
+	}
 }
 
 func TestLinkRegistration(t *testing.T) {

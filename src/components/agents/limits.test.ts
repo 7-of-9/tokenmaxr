@@ -1,6 +1,6 @@
 // Assertions for limits.ts. Run: node --experimental-strip-types src/components/agents/limits.test.ts
 import assert from 'node:assert/strict'
-import { activityReading, accountName, money, resetCount, signInLink, accountTrackingKey, buildAccounts, countdown, countdownParts, initializeTracking, mockLimits, resetClock, sortByAvailability, parsePlanOverrides, parseTracking, resetSeverity, scopedWeekMeters, severityColor, trackedChoice, weeklyMeter, type Account, type LimitRow } from './limits.ts'
+import { activityReading, accountName, money, resetCount, signInLink, consoleLink, accountTrackingKey, buildAccounts, countdown, countdownParts, initializeTracking, mockLimits, resetClock, sortByAvailability, parsePlanOverrides, parseTracking, resetSeverity, scopedWeekMeters, severityColor, trackedChoice, weeklyMeter, type Account, type LimitRow } from './limits.ts'
 
 const NOW = Date.parse('2026-10-01T12:00:00Z')
 const iso = (ms: number) => new Date(NOW + ms).toISOString()
@@ -492,7 +492,23 @@ console.log('limits.test.ts: ok')
     { ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) },
     { ...claude, id: '1'.repeat(32), window: 'credit', scope: 'monthly', remaining: 20000, total: 20000, currency: 'USD', resetsAt: iso(10 * 24 * H) },
   ], NOW)
-  assert.deepEqual([monthly.credit?.remaining, monthly.credit?.monthly], [20000, true])
+  assert.deepEqual([monthly.credit?.remaining, monthly.credit?.monthly, monthly.credit?.consoleSignedOut], [20000, true, false])
+  // What the Console says is left (scope "left", collector 0.4.49) shows in place of the month's amount, which it
+  // carries; a later reading signed out of the Console shows the month's amount again, saying so.
+  const week = { ...claude, id: 'a'.repeat(32), window: 'week', usedPercent: 40, resetsAt: iso(3 * 24 * H) }
+  const month = (status: string, at: number): LimitRow => ({ ...claude, id: '1'.repeat(32), window: 'credit', scope: 'monthly', status, remaining: 20000, total: 20000, currency: 'USD', resetsAt: iso(9 * 24 * H), observedAt: iso(at) })
+  const left: LimitRow = { ...claude, id: '2'.repeat(32), window: 'credit', scope: 'left', remaining: 12345, total: 20000, currency: 'USD', resetsAt: iso(8 * 24 * H), observedAt: iso(-H) }
+  const [spent] = buildAccounts([week, month('', -H), left], NOW)
+  assert.deepEqual([spent.credit?.remaining, spent.credit?.total, spent.credit?.monthly, spent.credit?.consoleSignedOut, spent.credit?.plan], [12345, 20000, false, false, { amount: 20000, nextGrantAt: NOW + 9 * 24 * H }])
+  const [since] = buildAccounts([week, month('console-signed-out', -H / 2), { ...left, observedAt: iso(-5 * H) }], NOW)
+  assert.deepEqual([since.credit?.remaining, since.credit?.monthly, since.credit?.consoleSignedOut, since.credit?.plan], [20000, true, true, undefined])
+  // Another machine signed out of the Console while what is left is fresh: the machine signed in there still speaks.
+  const [elsewhere] = buildAccounts([week, month('console-signed-out', -H / 2), left], NOW)
+  assert.deepEqual([elsewhere.credit?.remaining, elsewhere.credit?.monthly], [12345, false])
+  const [before] = buildAccounts([week, month('console-signed-out', -2 * H), left], NOW)
+  assert.deepEqual([before.credit?.remaining, before.credit?.monthly], [12345, false])
+  const [never] = buildAccounts([week, month('console-signed-out', -H)], NOW)
+  assert.deepEqual([never.credit?.remaining, never.credit?.consoleSignedOut], [20000, true])
   assert.deepEqual([account.scoped.length, account.state, account.week?.used], [0, 'ready', 40])
   assert.equal(money(19999, 'USD'), '$199.99')
   assert.equal(money(20000, 'USD'), '$200')
@@ -586,6 +602,8 @@ console.log('limits.test.ts: ok')
 {
   assert.equal(signInLink({ email: 'dom+x@example.com', acct: 'a_0123456789abcdef' }), 'tokenmaxr://claude-sign-in?email=dom%2Bx%40example.com&acct=a_0123456789abcdef')
   assert.equal(signInLink({ email: '', acct: 'a_1' }), 'tokenmaxr://claude-sign-in?acct=a_1')
+  // The Console sign-in link (collector 0.4.49): the same query.
+  assert.equal(consoleLink({ email: 'dom@example.com', acct: 'a_1', orgId: 'o_1', orgKind: 'personal' }), 'tokenmaxr://claude-console?email=dom%40example.com&acct=a_1&org=o_1&kind=personal')
 }
 
 // A sign-in under way on a machine (collector 0.4.38) is a reader that does not read yet: how it stands, the one that

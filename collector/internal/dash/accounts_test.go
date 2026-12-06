@@ -583,6 +583,41 @@ func TestResetsAndCredit(t *testing.T) {
 	if bare := Build([]Row{row("1", "credit", func(*Row) {})}, now)[0]; bare.Credit != nil {
 		t.Errorf("bare credit = %+v", bare.Credit)
 	}
+
+	// What the Console says is left shows in place of the plan's monthly
+	// amount, which it carries; a later reading signed out of the Console
+	// shows the monthly amount again, saying so.
+	monthly := func(status string, at time.Duration) Row {
+		return row("m", "credit", func(r *Row) {
+			r.Scope, r.Status, r.Remaining, r.Total, r.Currency, r.ResetsAt, r.ObservedAt = "monthly", status, f(20000), f(20000), "USD", iso(9*24*hour), isoS(at)
+		})
+	}
+	left := row("l", "credit", func(r *Row) {
+		r.Scope, r.Remaining, r.Total, r.Currency, r.ResetsAt, r.ObservedAt = "left", f(12345), f(20000), "USD", iso(8*24*hour), isoS(-hour)
+	})
+	c := Build([]Row{week, monthly("", -hour), left}, now)[0].Credit
+	if c == nil || c.Monthly || c.ConsoleSignedOut || c.Remaining != 12345 || *c.Total != 20000 || c.Plan == nil || c.Plan.Amount != 20000 ||
+		c.Plan.NextGrantAt == nil || !c.Plan.NextGrantAt.Equal(*parseTimeP(iso(9*24*hour))) {
+		t.Errorf("left = %+v", c)
+	}
+	old := left
+	old.ObservedAt = isoS(-5 * hour)
+	c = Build([]Row{week, monthly("console-signed-out", -hour/2), old}, now)[0].Credit
+	if c == nil || !c.Monthly || !c.ConsoleSignedOut || c.Remaining != 20000 || c.Plan != nil {
+		t.Errorf("signed out since = %+v", c)
+	}
+	// Another machine signed out of the Console while what is left is fresh:
+	// the machine signed in there still speaks.
+	if c = Build([]Row{week, monthly("console-signed-out", -hour/2), left}, now)[0].Credit; c == nil || c.Monthly || c.Remaining != 12345 {
+		t.Errorf("signed out elsewhere = %+v", c)
+	}
+	// Signed out before the Console answered: what is left stands.
+	if c = Build([]Row{week, monthly("console-signed-out", -2*hour), left}, now)[0].Credit; c == nil || c.Monthly || c.Remaining != 12345 {
+		t.Errorf("signed out before = %+v", c)
+	}
+	if c = Build([]Row{week, monthly("console-signed-out", -hour)}, now)[0].Credit; c == nil || !c.ConsoleSignedOut {
+		t.Errorf("never signed in = %+v", c)
+	}
 	// Codex names its resets in detail; Claude Code's own record only says
 	// that one or more is held.
 	cw, cr := base(), base()

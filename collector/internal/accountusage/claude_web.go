@@ -88,6 +88,9 @@ type ClaudeWebReading struct {
 	// Credit is the plan's monthly API credit, as claude.ai's billing page
 	// shows it; nil when the organisation has none.
 	Credit *ClaudeCredit `json:"credit,omitempty"`
+	// Console is what the Console says is left of it, or that the profile is
+	// not signed in to the Console (claude_console.go); nil when never asked.
+	Console *ClaudeConsoleCredit `json:"console,omitempty"`
 }
 
 // ClaudeCredit is the API credit a Claude plan grants each month to the
@@ -95,7 +98,7 @@ type ClaudeWebReading struct {
 // (owner report 2026-12-05: "Billing has got the monthly credit dollar
 // amount ... $200. Why doesn't that show in the UI?"): the amount, and when
 // the next one is granted. What is left of it is kept by the Console, not
-// claude.ai.
+// claude.ai (ClaudeConsoleCredit).
 type ClaudeCredit struct {
 	// Monthly is the amount in the currency's minor units (cents).
 	Monthly     int64      `json:"monthly"`
@@ -233,15 +236,23 @@ func ClaudeWebLogin(profile, email string, slot int, passkeys bool) error {
 // to see it for himself (owner direction 2026-12-05: "have the profile pop
 // up ... bring me directly to the settings page so I can eyeball myself
 // manually"). Like the sign-in window, the app reads it while it is open.
-func ClaudeWebUsage(profile string, passkeys bool) error {
+// With console, a tab on the Console's sign-in page comes first (the profile
+// is not signed in to the Console, so what is left of the plan's API credit
+// is not known; claude_console.go).
+func ClaudeWebUsage(profile string, passkeys, console bool) error {
+	var first []string
+	if console {
+		first = []string{claudeConsoleLogin()}
+	}
 	return claudeWebWindow(profile, passkeys, func(passkeyNote) (string, error) {
 		return claudeWebBase + "/settings/usage", nil
-	})
+	}, first...)
 }
 
 // claudeWebWindow opens a visible window of profile on the address page
-// gives (passed what the window may say about passkeys) and returns at once.
-func claudeWebWindow(profile string, passkeys bool, page func(passkeyNote) (string, error)) error {
+// gives (passed what the window may say about passkeys), after a tab on each
+// of first, and returns at once.
+func claudeWebWindow(profile string, passkeys bool, page func(passkeyNote) (string, error), first ...string) error {
 	exe := FindBrowser(profile)
 	if exe == "" {
 		return ErrNoBrowser
@@ -281,12 +292,22 @@ func claudeWebWindow(profile string, passkeys bool, page func(passkeyNote) (stri
 		// closed now; this window writes its own.
 		os.Remove(filepath.Join(profile, devToolsPortFile))
 	}
-	cmd := exec.Command(exe, signInArgs(profile, addr, hide)...)
+	cmd := exec.Command(exe, windowArgs(profile, addr, hide, first)...)
 	if err := cmd.Start(); err != nil {
 		return errors.New("could not start the browser")
 	}
 	go cmd.Wait()
 	return nil
+}
+
+// windowArgs is signInArgs with a tab on each of first before page's: Chrome
+// shows the first tab of a new window, so a Console sign-in comes first.
+func windowArgs(profile, page string, hide bool, first []string) []string {
+	args := signInArgs(profile, page, hide)
+	if len(first) == 0 {
+		return args
+	}
+	return append(append(args[:len(args)-1:len(args)-1], first...), page)
 }
 
 // signInArgs is the sign-in window's command line: an ordinary window of
@@ -537,6 +558,9 @@ type claudeOrgPage struct {
 	// credit is the billing page's answer for the organisation (nil when
 	// it could not be read).
 	credit []byte
+	// console is what the Console says is left of that credit (nil when it
+	// was not asked or did not answer; claude_console.go).
+	console *ClaudeConsoleCredit
 }
 
 // maxClaudeOrgs bounds the organisations read for one account.
@@ -627,7 +651,12 @@ func visitClaudeSite(ctx context.Context, profile string) (*claudeSite, error) {
 		return nil, err
 	}
 	conn = &cdpConn{ws: ws}
-	return readUsagePage(ctx, conn, base, true)
+	site, err := readUsagePage(ctx, conn, base, true)
+	if err == nil && site != nil {
+		// What is left of the plan's API credit, from the Console.
+		consoleHidden(ctx, conn, site, time.Now())
+	}
+	return site, err
 }
 
 // readUsagePage takes the page conn is attached to to claude.ai's usage

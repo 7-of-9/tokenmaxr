@@ -123,6 +123,16 @@ export interface ApiCredit {
    * the month's amount, not what is left of it (the Console keeps that), and expiresAt the next grant.
    */
   monthly: boolean
+  /**
+   * Monthly, and the collector's profile for the account is not signed in to the Console, so what is left is not
+   * known (status "console-signed-out", collector 0.4.49): the page offers the Console sign-in (consoleLink).
+   */
+  consoleSignedOut: boolean
+  /**
+   * What is left as the Console says it (scope "left", collector 0.4.49; owner direction 2026-12-06: "I want to know
+   * how much is left"): the plan's monthly amount and its next grant, when known.
+   */
+  plan?: { amount: number; nextGrantAt: number | null }
 }
 
 export interface Account {
@@ -533,9 +543,27 @@ function resetReaders(rows: LimitRow[], now: number): ResetReader[] {
     .sort((a, b) => READER_RANK[a.state] - READER_RANK[b.state] || b.at - a.at)
 }
 
-/** The newest API credit reading; none once it has expired (the next grant arrives with the next reading). */
+/**
+ * The account's API credit: what the Console says is left (scope "left") when it has said it, unless a collector's
+ * profile has been signed out of the Console since and no machine has said what is left for three hours (another
+ * machine that reads the account may still be signed in there); else the newest other reading (the plan's monthly
+ * amount). None once it has expired (the next grant arrives with the next reading).
+ */
 function apiCredit(rows: LimitRow[], now: number): ApiCredit | undefined {
-  const row = newestRow(rows.filter((r) => r.window === 'credit'))
+  const credits = rows.filter((r) => r.window === 'credit')
+  const monthly = newestRow(credits.filter((r) => r.scope === 'monthly'))
+  const left = newestRow(credits.filter((r) => r.scope === 'left'))
+  const signedOutSince = !!monthly && monthly.status === 'console-signed-out' && (time(monthly.observedAt) ?? 0) - (time(left?.observedAt) ?? 0) > READER_STALE_MS
+  const shown = (!signedOutSince && left && creditOf(left, now)) || creditOf(newestRow(credits.filter((r) => r.scope !== 'left')), now)
+  if (!shown) return undefined
+  if (!shown.monthly && monthly && typeof monthly.remaining === 'number' && Number.isFinite(monthly.remaining) && monthly.remaining > 0) {
+    const next = time(monthly.resetsAt)
+    shown.plan = { amount: monthly.remaining, nextGrantAt: next !== null && next > now ? next : null }
+  }
+  return shown
+}
+
+function creditOf(row: LimitRow | undefined, now: number): ApiCredit | undefined {
   if (!row || typeof row.remaining !== 'number' || !Number.isFinite(row.remaining) || row.remaining < 0) return undefined
   const expiresAt = time(row.resetsAt)
   if (expiresAt !== null && expiresAt <= now) return undefined
@@ -547,6 +575,7 @@ function apiCredit(rows: LimitRow[], now: number): ApiCredit | undefined {
     expiresAt,
     observedAt: time(row.observedAt) ?? 0,
     monthly: row.scope === 'monthly',
+    consoleSignedOut: row.scope === 'monthly' && row.status === 'console-signed-out',
   }
 }
 
@@ -570,6 +599,15 @@ export function signInLink(account: Pick<Account, 'email' | 'acct'> & Partial<Pi
     q.set('kind', account.orgKind)
   }
   return `tokenmaxr://claude-sign-in?${q.toString()}`
+}
+
+/**
+ * The collector's Console sign-in link for a Claude account (collector 0.4.49): tokenmaxr on this computer opens the
+ * account's own window with a tab on the Console's sign-in page, so it can read what is left of the plan's API credit
+ * (or, when no profile here reads the account, its sign-in window). The same query as signInLink.
+ */
+export function consoleLink(account: Pick<Account, 'email' | 'acct'> & Partial<Pick<Account, 'orgId' | 'orgKind'>>): string {
+  return signInLink(account).replace('tokenmaxr://claude-sign-in?', 'tokenmaxr://claude-console?')
 }
 
 /** Minor units as money: 19999 USD is $199.99; whole amounts drop the cents ($200). */
@@ -875,7 +913,9 @@ export function mockLimits(now: number): LimitRow[] {
     row({ id: 'm25', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'Studio PC', label: 'owner@example.com', plan: 'Max (20x)', count: 0, status: 'ok', observedAt: at(-20 * MIN) }),
     row({ id: 'm26', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', label: 'owner@example.com', plan: 'Max (20x)', count: 0, status: 'ok', observedAt: at(-50 * MIN) }),
     row({ id: 'm27', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', label: 'work@example.org', name: 'Example Org', count: 0, status: 'signed-out', observedAt: at(-30 * MIN) }),
-    row({ id: 'm20', provider: 'anthropic', source: 'claude-code', window: 'credit', label: 'owner@example.com', plan: 'Max (20x)', remaining: 8412, total: 10000, currency: 'USD', resetsAt: at(21 * D), status: undefined }),
+    // The plan's API credit: what the Console says is left, beside the month's amount from claude.ai (collector 0.4.49).
+    row({ id: 'm20', provider: 'anthropic', source: 'claude-code', window: 'credit', scope: 'left', label: 'owner@example.com', plan: 'Max (20x)', remaining: 8412, total: 20000, currency: 'USD', resetsAt: at(9 * D), status: undefined }),
+    row({ id: 'm32', provider: 'anthropic', source: 'claude-code', window: 'credit', scope: 'monthly', label: 'owner@example.com', plan: 'Max (20x)', remaining: 20000, total: 20000, currency: 'USD', resetsAt: at(9 * D), status: undefined, observedAt: at(-20 * MIN) }),
     row({ id: 'm21', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'Weekly', label: 'work@example.org', name: 'Example Org', count: 2, resetsAt: at(20 * H), status: undefined }),
     row({ id: 'm22', provider: 'openai', source: 'codex', window: 'resets', detail: 'Full reset', label: 'owner@example.com', plan: 'Pro', count: 2, resetsAt: at(9 * D + 15 * H), status: undefined }),
     row({ id: 'm7', provider: 'openai', source: 'codex', window: 'session', label: 'owner@example.com', plan: 'Pro', usedPercent: 9, resetsAt: at(4 * H) }),
@@ -895,6 +935,8 @@ export function mockLimits(now: number): LimitRow[] {
     // Read from claude.ai, no unused reset held: the line says "no resets" (owner direction 2026-12-05).
     row({ id: 'm30', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000c1', label: 'quiet@example.com', plan: 'Max (5x)', usedPercent: 26, status: 'ok', resetsAt: at(10 * H), observedAt: at(-23 * H) }),
     row({ id: 'm31', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'Studio PC', acct: 'a_00000000000000c1', label: 'quiet@example.com', count: 0, status: 'ok', observedAt: at(-7 * MIN) }),
+    // Its profile is not signed in to the Console: the month's amount, and a link to sign in there.
+    row({ id: 'm33', provider: 'anthropic', source: 'claude-code', window: 'credit', scope: 'monthly', acct: 'a_00000000000000c1', label: 'quiet@example.com', remaining: 20000, total: 20000, currency: 'USD', resetsAt: at(9 * D), status: 'console-signed-out', observedAt: at(-7 * MIN) }),
     // The Team seat's week written by an older collector before organisations were reported: the Team account
     // has a newer reading of it, so it is not shown.
     row({ id: 'm16', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Example Team', plan: 'Team', usedPercent: 97, resetsAt: at(1 * D), observedAt: at(-2 * D) }),

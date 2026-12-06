@@ -1,6 +1,7 @@
 package accountusage
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -255,7 +256,7 @@ func TestOpenClaudeUsage(t *testing.T) {
 		writeReader(p.Dir, ClaudeReader{AccountUUID: map[string]string{"a@example.com": "u1", "b@example.com": "u2"}[email], Email: email,
 			State: ReaderOK, AttemptAt: now.Add(-30 * time.Minute), ReadAt: now.Add(-30 * time.Minute)})
 	}
-	p, err := OpenClaudeUsage(dir, "a_u2", hashOf, now)
+	p, err := OpenClaudeUsage(dir, "a_u2", hashOf, now, true)
 	if err != nil || p.Slot != 2 || !p.InUse {
 		t.Fatalf("the profile reading u2: %+v, %v", p, err)
 	}
@@ -270,12 +271,25 @@ func TestOpenClaudeUsage(t *testing.T) {
 		t.Fatalf("the other profile was touched: %+v", one)
 	}
 	for _, acct := range []string{"a_u3", ""} {
-		if _, err := OpenClaudeUsage(dir, acct, hashOf, now); err == nil {
-			t.Errorf("no profile here reads %q, yet a window opened", acct)
+		if _, err := OpenClaudeUsage(dir, acct, hashOf, now, false); !errors.Is(err, ErrNoProfile) {
+			t.Errorf("no profile here reads %q, yet: %v", acct, err)
 		}
 	}
-	if _, err := OpenClaudeUsage(dir, "a_u1", nil, now); err == nil {
+	if _, err := OpenClaudeUsage(dir, "a_u1", nil, now, false); err == nil {
 		t.Error("opened without a way to hash the accounts")
+	}
+}
+
+// A Console sign-in tab comes first in the window, the usage page last.
+func TestWindowArgs(t *testing.T) {
+	plain := windowArgs("p", "https://claude.ai/settings/usage", false, nil)
+	if plain[len(plain)-1] != "https://claude.ai/settings/usage" || !slices.Equal(plain, signInArgs("p", "https://claude.ai/settings/usage", false)) {
+		t.Fatalf("plain: %q", plain)
+	}
+	got := windowArgs("p", "https://claude.ai/settings/usage", true, []string{claudeConsoleLogin()})
+	n := len(got)
+	if n != len(plain)+2 || got[n-2] != claudeConsoleLogin() || got[n-1] != "https://claude.ai/settings/usage" || got[n-3] != hidePasskeysArg {
+		t.Fatalf("with the Console: %q", got)
 	}
 }
 

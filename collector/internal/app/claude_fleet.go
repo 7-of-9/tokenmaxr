@@ -473,20 +473,22 @@ func lineBefore(x, y accountusage.SignInLine) bool {
 }
 
 // openClaudeUsage opens, in the profile here that reads the account acct,
-// its window on claude.ai's usage page (accountusage.OpenClaudeUsage).
-func (a *App) openClaudeUsage(acct string) error {
+// its window on claude.ai's usage page (accountusage.OpenClaudeUsage), with
+// a Console sign-in tab first when console asks for one or the profile is
+// not signed in to the Console.
+func (a *App) openClaudeUsage(acct string, console bool, from string) error {
 	sec, err := store.LoadSecrets(a.Home)
 	k := sec.Key()
 	if err != nil || len(k) == 0 {
 		return errors.New("this machine holds no fleet key")
 	}
 	hashOf := func(uuid string) string { return model.AccountHash(k, model.ProviderAnthropic, uuid) }
-	p, err := accountusage.OpenClaudeUsage(paths.Browser(a.Home), acct, hashOf, a.Now())
+	p, err := accountusage.OpenClaudeUsage(paths.Browser(a.Home), acct, hashOf, a.Now(), console)
 	if err != nil {
 		return err
 	}
 	if a.Log != nil {
-		a.Log.Printf("claude-web: usage window #%d opened from the app's window", p.Slot)
+		a.Log.Printf("claude-web: usage window #%d opened from %s", p.Slot, from)
 	}
 	return nil
 }

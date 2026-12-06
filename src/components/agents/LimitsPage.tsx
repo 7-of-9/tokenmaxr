@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import LoadingIndicator from '../LoadingIndicator'
-import { money, resetCount, signInLink, activityKey, activityReading, mockActivity, type AccountActivity, accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, mockLimits, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, scopedWeekMeters, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
+import { money, resetCount, signInLink, consoleLink, activityKey, activityReading, mockActivity, type AccountActivity, accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, mockLimits, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, scopedWeekMeters, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
 import TokensShell from './TokensShell'
 import AuthGate from './AuthGate'
 import { LOCAL_PREFS, useTokensSite, type SitePrefs } from './site'
@@ -399,23 +399,40 @@ function ResetsTag({ account, now }: { account: Account; now: number }) {
   </span>
 }
 
-/** The plan's API credit: what is left, with the grant and its expiry on hover (owner direction 2026-12-03). */
+/**
+ * The plan's API credit: what is left, with the grant and its expiry on hover (owner direction 2026-12-03). What is
+ * left comes from the Console (collector 0.4.49; owner direction 2026-12-06: "I want to know how much is left"); until
+ * the collector's profile is signed in there, the month's amount shows with a link that opens the Console's sign-in.
+ */
 function CreditTag({ account }: { account: Account }) {
   const credit = account.credit
   if (!credit) return null
-  const left = money(credit.remaining, credit.currency)
+  const amount = money(credit.remaining, credit.currency)
+  const date = (at: number | null) => at !== null ? RESET_DATE.format(new Date(at)) : ''
   // A monthly credit read from claude.ai's billing page is the month's amount, not what is left (owner report
   // 2026-12-05: "Billing has got the monthly credit dollar amount ... $200. Why doesn't that show in the UI?").
   const tip = credit.monthly
     ? [
-        `API credit · ${left} a month, from the plan`,
-        credit.expiresAt !== null ? `next granted ${RESET_DATE.format(new Date(credit.expiresAt))}` : '',
+        `API credit · ${amount} a month, from the plan`,
+        credit.expiresAt !== null ? `next granted ${date(credit.expiresAt)}` : '',
+        credit.consoleSignedOut ? 'what is left of it is on the Claude Console, which the collector is not signed in to' : '',
       ].filter(Boolean).join(' · ')
     : [
-        `API credit · ${left}${credit.total !== null ? ` of ${money(credit.total, credit.currency)}` : ''} left`,
-        credit.expiresAt !== null ? `expires ${RESET_DATE.format(new Date(credit.expiresAt))}` : '',
+        `API credit · ${amount}${credit.total !== null ? ` of ${money(credit.total, credit.currency)}` : ''} left`,
+        credit.expiresAt !== null ? `expires ${date(credit.expiresAt)}` : '',
+        credit.plan ? `${money(credit.plan.amount, credit.currency)} a month from the plan${credit.plan.nextGrantAt !== null ? `, next granted ${date(credit.plan.nextGrantAt)}` : ''}` : '',
+        `read ${READ_AT.format(new Date(credit.observedAt))}`,
       ].filter(Boolean).join(' · ')
-  return <span className={`limits-credit${credit.remaining === 0 ? ' is-spent' : ''}`} title={tip} role="img" aria-label={tip}><span>API</span>{left}{credit.monthly ? '/mo' : ''}</span>
+  const tag = <span className={`limits-credit${credit.remaining === 0 ? ' is-spent' : ''}`} title={tip} role="img" aria-label={tip}>
+    <span>API</span>{amount}{credit.monthly ? '/mo' : <span>left</span>}
+  </span>
+  if (!credit.consoleSignedOut || !SIGN_IN_LINKS || !account.acct) return tag
+  const who = account.email || 'this account'
+  const how = `What is left of the plan's ${amount} a month is on the Claude Console (platform.claude.com), which the collector's window for ${who} is not signed in to. Click to open that window with the Console's sign-in page (Chrome asks before it opens tokenmaxr); sign in there as ${who} (Google or an email code), then close the window: the collector reads what is left with the account's usage, every hour.`
+  return <>
+    {tag}
+    <a className="limits-reader is-link" href={consoleLink(account)} title={how} aria-label={how}>see what's left</a>
+  </>
 }
 
 const emailClass = (account: Account) => `limits-line__email${account.payer?.retired ? ' is-retired' : ''}`

@@ -64,6 +64,11 @@ type ClaudeReader struct {
 	// UsageQuery is the query the usage page put on its usage request at
 	// the last reading, for a reading in an open tab, which asks itself.
 	UsageQuery string `json:"usageQuery,omitempty"`
+	// Console is how the Console stood at the last reading (ConsoleOK,
+	// ConsoleSignedOut; "" when no organisation's credit is linked to one):
+	// while it is signed out, the account's window opens a Console sign-in
+	// tab beside the usage page (claude_console.go).
+	Console string `json:"console,omitempty"`
 	// For is the dashboard line the last sign-in window was opened from
 	// (its button names it): until this profile reads that account and
 	// organisation, the machine reports how the sign-in stands on that line
@@ -226,20 +231,25 @@ func openSignIn(p ClaudeProfile, email string, line SignInLine, now time.Time, p
 
 // OpenClaudeUsage opens, in the profile that reads the account acct (as
 // hashOf hashes accounts), a window on claude.ai's usage page
-// (ClaudeWebUsage). Like a sign-in window, it is noted so that the profile
-// is read again as soon as the window is closed.
-func OpenClaudeUsage(browserDir, acct string, hashOf func(accountUUID string) string, now time.Time) (ClaudeProfile, error) {
+// (ClaudeWebUsage), with a Console sign-in tab first when console asks for
+// one or the profile is not signed in to the Console. Like a sign-in window,
+// it is noted so that the profile is read again as soon as the window is
+// closed. ErrNoProfile when no profile here reads the account.
+func OpenClaudeUsage(browserDir, acct string, hashOf func(accountUUID string) string, now time.Time, console bool) (ClaudeProfile, error) {
 	if acct == "" || hashOf == nil {
-		return ClaudeProfile{}, errors.New("no profile here reads that account")
+		return ClaudeProfile{}, ErrNoProfile
 	}
 	for _, p := range ClaudeProfiles(browserDir) {
 		if p.AccountUUID == "" || hashOf(p.AccountUUID) != acct {
 			continue
 		}
-		return openUsage(p, now)
+		return openUsage(p, now, console)
 	}
-	return ClaudeProfile{}, errors.New("no profile here reads that account")
+	return ClaudeProfile{}, ErrNoProfile
 }
+
+// ErrNoProfile: no profile here reads the account.
+var ErrNoProfile = errors.New("no profile here reads that account")
 
 // OpenClaudeUsageSlot is OpenClaudeUsage for profile number slot (the
 // claude-web usage command).
@@ -248,13 +258,13 @@ func OpenClaudeUsageSlot(browserDir string, slot int, now time.Time) (ClaudeProf
 	if err != nil {
 		return ClaudeProfile{}, err
 	}
-	return openUsage(p, now)
+	return openUsage(p, now, false)
 }
 
 // openUsage opens p's usage window and records it as a window opened, so
 // the app reads it while it is open.
-func openUsage(p ClaudeProfile, now time.Time) (ClaudeProfile, error) {
-	if err := ClaudeWebUsage(p.Dir, false); err != nil {
+func openUsage(p ClaudeProfile, now time.Time, console bool) (ClaudeProfile, error) {
+	if err := ClaudeWebUsage(p.Dir, false, console || p.Console == ConsoleSignedOut); err != nil {
 		return ClaudeProfile{}, err
 	}
 	r := readReader(p.Dir)
@@ -389,10 +399,15 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 		file := claudeWebFile(outDir, site.account, page.org)
 		before := readClaudeWebFile(file)
 		reading := ClaudeWebReading{Schema: 1, AccountUUID: site.account, Email: site.email, OrgUUID: page.org, ObservedAt: at,
-			Resets: keepZeroKinds(before, resets, at), Reader: ReaderOK, AttemptAt: at, Credit: ClaudeWebCredit(page.credit)}
+			Resets: keepZeroKinds(before, resets, at), Reader: ReaderOK, AttemptAt: at, Credit: ClaudeWebCredit(page.credit), Console: page.console}
 		if page.credit == nil && before != nil {
 			// The billing request failed: the last credit stands.
 			reading.Credit = before.Credit
+		}
+		if page.console == nil && before != nil && reading.Credit != nil {
+			// The Console was not asked or did not answer: its last answer
+			// stands (the page shows how old it is).
+			reading.Console = before.Console
 		}
 		b, err := json.Marshal(reading)
 		if err != nil {
@@ -412,7 +427,7 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 		markReadings(outDir, site.account, gone, ReaderRemoved, at)
 	}
 	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at, For: prev.For,
-		UsageQuery: prev.UsageQuery}
+		UsageQuery: prev.UsageQuery, Console: consoleState(out)}
 	if site.query != "" {
 		r.UsageQuery = site.query
 	}

@@ -58,6 +58,7 @@ func signedInPage(raw string, base *url.URL) bool {
 
 // windowTab is a tab of an open window, as /json/list lists it.
 type windowTab struct {
+	ID    string `json:"id"`
 	Type  string `json:"type"`
 	URL   string `json:"url"`
 	Title string `json:"title"`
@@ -74,14 +75,9 @@ func browserCheck(t windowTab) bool {
 // openWindowTabs lists the tabs of the window open on profile, through its
 // debugging port; ErrWebNotYet when it offers none.
 func openWindowTabs(ctx context.Context, profile string) ([]windowTab, error) {
-	b, err := os.ReadFile(filepath.Join(profile, devToolsPortFile))
+	port, err := windowPort(profile)
 	if err != nil {
-		return nil, ErrWebNotYet
-	}
-	line, _, _ := strings.Cut(string(b), "\n")
-	port, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || port <= 0 || port > 65535 {
-		return nil, ErrWebNotYet
+		return nil, err
 	}
 	ask, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -99,6 +95,21 @@ func openWindowTabs(ctx context.Context, profile string) ([]windowTab, error) {
 		return nil, ErrWebNotYet
 	}
 	return tabs, nil
+}
+
+// windowPort is the debugging port the browser open on profile wrote to it;
+// ErrWebNotYet when there is none.
+func windowPort(profile string) (int, error) {
+	b, err := os.ReadFile(filepath.Join(profile, devToolsPortFile))
+	if err != nil {
+		return 0, ErrWebNotYet
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	port, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || port <= 0 || port > 65535 {
+		return 0, ErrWebNotYet
+	}
+	return port, nil
 }
 
 // visitOpenWindow reads the usage in the window open on profile, in its
@@ -128,26 +139,31 @@ func visitOpenWindow(ctx context.Context, profile string) (*claudeSite, error) {
 		return nil, err
 	}
 	defer ws.close()
-	if !readReader(profile).SignInAt.After(readReader(profile).AttemptAt) {
+	prev := readReader(profile)
+	var site *claudeSite
+	if !prev.SignInAt.After(prev.AttemptAt) {
 		// Read before, and the window left open: read again where the tab
 		// is, by the page's own requests, without moving it (owner report
 		// 2026-12-05: a window left open was read once and its figures went
 		// stale; the hidden reading cannot run while the window holds the
 		// profile).
-		query := readReader(profile).UsageQuery
+		query := prev.UsageQuery
 		if query == "" {
 			query = claudeUsageQuery
 		}
-		site, err := readAccountPages(ctx, &cdpConn{ws: ws}, nil, query)
+		site, err = readAccountPages(ctx, &cdpConn{ws: ws}, nil, query)
 		if site != nil {
 			site.query = query
 		}
-		return site, err
+	} else {
+		site, err = readUsagePage(ctx, &cdpConn{ws: ws}, base, false)
+		if errors.Is(err, ErrWebSignedOut) {
+			// Sent back to the sign-in: not done after all.
+			return nil, ErrWebNotYet
+		}
 	}
-	site, err := readUsagePage(ctx, &cdpConn{ws: ws}, base, false)
-	if errors.Is(err, ErrWebSignedOut) {
-		// Sent back to the sign-in: not done after all.
-		return nil, ErrWebNotYet
+	if err == nil && site != nil {
+		consoleWindow(ctx, profile, tabs, site, prev.Console == ConsoleOK, time.Now())
 	}
 	return site, err
 }
@@ -162,6 +178,13 @@ func (p ClaudeProfile) WindowDue(now time.Time) bool {
 		return false
 	}
 	if p.AttemptAt.IsZero() || p.SignInAt.After(p.AttemptAt) {
+		return true
+	}
+	// Not signed in to the Console at the last reading, and, in the half hour
+	// after the window was opened, a tab is on the Console past its sign-in
+	// pages: the owner may just have signed in there (claude_console.go), so
+	// it is read again soon, not in an hour.
+	if p.Console == ConsoleSignedOut && now.Sub(p.SignInAt) < consoleWatch && now.Sub(p.AttemptAt) >= consoleRecheck && consoleSignedInNow(p.Dir) {
 		return true
 	}
 	wait := ClaudeWebEvery

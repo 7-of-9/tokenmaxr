@@ -29,10 +29,15 @@ import (
 )
 
 // LinkScheme is the collector's link scheme; signInLink is what a sign-in
-// link asks for.
+// link asks for, consoleLink a Console sign-in link: the account's window
+// with a tab on the Console's sign-in page, so that what is left of the
+// plan's API credit can be read (owner direction 2026-12-06; the dashboard
+// shows it on the credit of an account whose profile is not signed in to the
+// Console). Both take the same query.
 const (
-	LinkScheme = buildinfo.Product
-	signInLink = "claude-sign-in"
+	LinkScheme  = buildinfo.Product
+	signInLink  = "claude-sign-in"
+	consoleLink = "claude-console"
 )
 
 // URLScheme registers the link scheme with the system (tests pass fakes).
@@ -114,13 +119,28 @@ var (
 // its organisation's hash and kind, org and kind, both or neither). The
 // email or the account may be absent (not both).
 func ParseSignInLink(raw string) (email string, line accountusage.SignInLine, err error) {
+	kind, email, line, err := parseLink(raw)
+	if err == nil && kind != signInLink {
+		return "", accountusage.SignInLine{}, errBadLink
+	}
+	return email, line, err
+}
+
+// parseLink reads a sign-in or Console link: what it asks for (signInLink,
+// consoleLink), then as ParseSignInLink.
+func parseLink(raw string) (kind, email string, line accountusage.SignInLine, err error) {
 	raw = strings.TrimSpace(raw)
 	if len(raw) > 1024 {
-		return "", line, errBadLink
+		return "", "", line, errBadLink
 	}
 	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, LinkScheme) || !strings.EqualFold(u.Host, signInLink) || (u.Path != "" && u.Path != "/") {
-		return "", line, errBadLink
+	if err != nil || !strings.EqualFold(u.Scheme, LinkScheme) || (u.Path != "" && u.Path != "/") {
+		return "", "", line, errBadLink
+	}
+	switch kind = strings.ToLower(u.Host); kind {
+	case signInLink, consoleLink:
+	default:
+		return "", "", line, errBadLink
 	}
 	q := u.Query()
 	email = strings.TrimSpace(q.Get("email"))
@@ -132,18 +152,26 @@ func ParseSignInLink(raw string) (email string, line accountusage.SignInLine, er
 		(line.Org == "") != (line.Kind == ""),
 		line.Kind != "" && !linkKinds[line.Kind],
 		email == "" && line.Acct == "":
-		return "", accountusage.SignInLine{}, errBadLink
+		return "", "", accountusage.SignInLine{}, errBadLink
 	}
-	return email, line, nil
+	return kind, email, line, nil
 }
 
 // OpenLink handles a link the system handed over (`open-link`): a sign-in
-// link opens the sign-in window for that Claude account. The log never
-// holds the email.
+// link opens the sign-in window for that Claude account; a Console link the
+// window of the profile here that reads it, with a tab on the Console's
+// sign-in page, or, when no profile here reads it, the sign-in window. The
+// log never holds the email.
 func (a *App) OpenLink(raw string) error {
-	email, line, err := ParseSignInLink(raw)
+	kind, email, line, err := parseLink(raw)
 	if err != nil {
 		return err
+	}
+	if kind == consoleLink && line.Acct != "" {
+		err := a.openClaudeUsage(line.Acct, true, "a dashboard link")
+		if !errors.Is(err, accountusage.ErrNoProfile) {
+			return err
+		}
 	}
 	return a.signInClaude(email, line, "a dashboard link")
 }
