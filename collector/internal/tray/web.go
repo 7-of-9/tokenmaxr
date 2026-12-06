@@ -90,10 +90,12 @@ type WebSection struct {
 
 // The section's texts.
 const (
-	WebHeading    = "Claude accounts"
-	webSignInHere = "sign in here"
-	webNameMax    = 30
-	webWhereMax   = 26
+	WebHeading     = "Claude accounts"
+	webSignInHere  = "sign in here"
+	webConsoleHere = "sign in to the Console here"
+	webConsoleOn   = "sign in to the Console on "
+	webNameMax     = 30
+	webWhereMax    = 26
 	// webCellMax is a name as a cell: a renderer that lays cells out cuts it
 	// to the room there is.
 	webCellMax = 64
@@ -116,6 +118,13 @@ func (a WebAccount) CanOpen() bool {
 // another machine, or not. And that's all I care about"): a window open, a
 // reading under way or one that failed, a sign-out and a window closed before
 // the sign-in was done all say "sign in here".
+//
+// Signed in, an account whose API credit waits for a Console sign-in (what
+// is left of it is the Console's; collector 0.4.50, owner report 2026-12-06:
+// "I see none of that at all ... on 0.449 GUI") says where that
+// sign-in is to be done: "sign in to the Console here" (its row opens the
+// window with the Console's sign-in page in front), else "sign in to the
+// Console on MINI".
 func (a WebAccount) Says() string {
 	if a.State != WebSignedIn {
 		return webSignInHere
@@ -129,6 +138,12 @@ func (a WebAccount) Says() string {
 		}
 	}
 	on := clip(strings.Join(others, ", "), webWhereMax)
+	if a.Summary.ConsoleSignIn {
+		if here || on == "" {
+			return webConsoleHere
+		}
+		return webConsoleOn + on
+	}
 	switch {
 	case here && on != "":
 		return "signed in here and on " + on
@@ -152,7 +167,7 @@ const (
 )
 
 func (a WebAccount) tone() Tone {
-	if a.State == WebSignedIn {
+	if a.State == WebSignedIn && !a.Summary.ConsoleSignIn {
 		return ToneOK
 	}
 	return ToneWarn

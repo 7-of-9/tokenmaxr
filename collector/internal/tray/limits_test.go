@@ -43,8 +43,18 @@ func TestSummaryOf(t *testing.T) {
 	// The plan's monthly credit from the billing page says "/mo", and its
 	// next grant tomorrow is no warning.
 	seat.Credit = &dash.Credit{Remaining: 20000, Currency: "USD", Monthly: true, ExpiresAt: ptrT(now.Add(20 * time.Hour))}
-	if s := SummaryOf([]dash.Account{seat}, now); s.API != (Chip{Text: "API $200/mo", Tone: ChipGood}) {
+	if s := SummaryOf([]dash.Account{seat}, now); s.API != (Chip{Text: "API $200/mo", Tone: ChipGood}) || s.ConsoleSignIn {
 		t.Errorf("monthly %+v", s.API)
+	}
+	// What is left of it waits for a Console sign-in.
+	seat.Credit.ConsoleSignedOut = true
+	if s := SummaryOf([]dash.Account{seat}, now); !s.ConsoleSignIn {
+		t.Error("the Console sign-in was not asked for")
+	}
+	// What the Console says is left.
+	seat.Credit = &dash.Credit{Remaining: 12345, Currency: "USD", ExpiresAt: ptrT(now.Add(9 * 24 * time.Hour))}
+	if s := SummaryOf([]dash.Account{seat}, now); s.API != (Chip{Text: "API $123.45", Tone: ChipGood}) || s.ConsoleSignIn {
+		t.Errorf("left %+v", s)
 	}
 
 	// Nothing held, read from claude.ai: "no resets"; an unknown payer's

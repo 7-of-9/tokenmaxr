@@ -37,6 +37,10 @@ func TestWebAccountSays(t *testing.T) {
 		{WebAccount{State: WebTrouble, Where: []string{"MINI"}, Why: "blocked by claude.ai"}, "sign in here", true},
 		// Many machines never widen the row past the sheet.
 		{WebAccount{State: WebSignedIn, Where: []string{"ONE-LONG-MACHINE", "TWO-LONG-MACHINE", "THREE"}}, "signed in on ONE-LONG-MACHINE, TWO-LON…", false},
+		// What is left of its API credit waits for a Console sign-in: where to do it.
+		{WebAccount{State: WebSignedIn, Where: []string{WebHere, "MINI"}, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in to the Console here", false},
+		{WebAccount{State: WebSignedIn, Where: []string{"MINI"}, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in to the Console on MINI", false},
+		{WebAccount{State: WebNeeded, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in here", true},
 	}
 	for _, c := range cases {
 		if got := c.a.Says(); got != c.want || c.a.CanSignIn() != c.can {

@@ -147,8 +147,10 @@ func (d *Desktop) webAct(act tray.Action) bool {
 	}
 	msg := ""
 	if acc.CanOpen() {
-		// Read here: the account's own window, on its usage page.
-		if err := d.a.openClaudeUsage(acc.Acct, false, "the app's window"); err != nil {
+		// Read here: the account's own window, on its usage page, with the
+		// Console's sign-in page in front while what is left of its API
+		// credit waits for one.
+		if err := d.a.openClaudeUsage(acc.Acct, acc.Summary.ConsoleSignIn, "the app's window"); err != nil {
 			msg = "The account's window did not open: " + err.Error()
 			d.a.Log.Printf("app: claude usage window: %v", err)
 		}

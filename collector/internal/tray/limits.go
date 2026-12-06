@@ -55,6 +55,10 @@ type AccountSummary struct {
 	// recently used ... within each provider").
 	Recent time.Time
 	InUse  bool
+	// ConsoleSignIn: what is left of its API credit is not known because the
+	// profile that reads it is not signed in to the Claude Console
+	// (dash.Credit.ConsoleSignedOut); its row asks for that sign-in.
+	ConsoleSignIn bool
 }
 
 // inUseWithin is how recent a quota reading makes an account in use.
@@ -91,6 +95,7 @@ func SummaryOf(lines []dash.Account, now time.Time) AccountSummary {
 		}
 		if c := a.Credit; c != nil && s.API.Text == "" {
 			s.API = Chip{Text: "API " + dash.Money(c.Remaining, c.Currency), Tone: ChipGood}
+			s.ConsoleSignIn = c.ConsoleSignedOut
 			if c.Monthly {
 				s.API.Text += "/mo"
 			}
