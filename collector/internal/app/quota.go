@@ -25,6 +25,30 @@ const quotaRefreshEvery = 5 * time.Minute
 // quotaRefreshTimeout bounds one round; clients answer in about 1-2 s.
 const quotaRefreshTimeout = 25 * time.Second
 
+// While Claude Code is in use here (an event in the last claudeInUseFor),
+// it is asked every tick (claudeRefreshInUse; ticks are a minute apart), so a
+// Fable or weekly meter climbing towards its limit shows within a minute or
+// two (owner direction 2026-12-06: "query, probe, fable status much more real
+// time and granular"). A failed reading falls back to quotaRefreshEvery.
+const (
+	claudeRefreshInUse = 50 * time.Second
+	claudeInUseFor     = 10 * time.Minute
+)
+
+// quotaEvery is how often provider's client is due to be asked.
+func quotaEvery(provider string, every time.Duration, st *store.State, now time.Time) time.Duration {
+	if provider != model.ProviderAnthropic {
+		return every
+	}
+	if failed := st.QuotaFailed[provider]; !failed.IsZero() && now.Sub(failed) < quotaRefreshEvery {
+		return every
+	}
+	if p := st.Recent[provider]; p != nil && !p.LastTS.IsZero() && now.Sub(p.LastTS) < claudeInUseFor {
+		return claudeRefreshInUse
+	}
+	return every
+}
+
 // claudeSite is the reading of the Claude website's usage page: the unused
 // limit resets each account holds, which Anthropic lists nowhere else
 // (accountusage/claude_web*.go). Each of the collector's Claude browser
@@ -52,6 +76,7 @@ var errQuotaNotInUse = errors.New("not in use")
 
 func quietQuotaErr(err error) bool {
 	return errors.Is(err, errQuotaNotInUse) || errors.Is(err, accountusage.ErrNoClaude) || errors.Is(err, accountusage.ErrNoWebSignIn) ||
+		errors.Is(err, accountusage.ErrNoClaudeUsage) ||
 		errors.Is(err, accountusage.ErrNothingDue) ||
 		errors.Is(err, accountusage.ErrNoGrok) || errors.Is(err, accountusage.ErrNoClient)
 }
@@ -70,7 +95,7 @@ func (a *App) refreshQuotaWithClient(ctx context.Context, provider string) error
 		if !exists(filepath.Join(a.UserHome, ".claude.json")) {
 			return errQuotaNotInUse
 		}
-		return accountusage.RefreshClaude(ctx, a.UserHome, filepath.Join(work, "claude"))
+		return accountusage.RefreshClaude(ctx, a.UserHome, filepath.Join(work, "claude"), paths.ClaudeQuota(a.Home), a.Now)
 	case model.ProviderOpenAI:
 		if !exists(filepath.Join(a.CodexHome, "auth.json")) {
 			return errQuotaNotInUse
@@ -131,7 +156,7 @@ func (a *App) refreshQuotas(ctx context.Context, cfg *store.Config, st *store.St
 				return c.SignInAt.After(c.AttemptAt) && !c.InUse
 			})
 		}
-		if last := st.QuotaRefreshed[p.provider]; !closed && !last.IsZero() && now.Sub(last) < p.every && !last.After(now) {
+		if last := st.QuotaRefreshed[p.provider]; !closed && !last.IsZero() && now.Sub(last) < quotaEvery(p.provider, p.every, st, now) && !last.After(now) {
 			continue
 		}
 		st.QuotaRefreshed[p.provider] = now
@@ -143,9 +168,9 @@ func (a *App) refreshQuotas(ctx context.Context, cfg *store.Config, st *store.St
 	ctx, cancel := context.WithTimeout(ctx, quotaRefreshTimeout)
 	defer cancel()
 	type result struct {
-		source string
-		err    error
-		took   time.Duration
+		provider, source string
+		err              error
+		took             time.Duration
 	}
 	results := make([]result, len(run))
 	var wg sync.WaitGroup
@@ -155,12 +180,20 @@ func (a *App) refreshQuotas(ctx context.Context, cfg *store.Config, st *store.St
 			defer wg.Done()
 			t0 := time.Now()
 			err := a.RefreshQuota(ctx, p.provider)
-			results[i] = result{label(p), err, time.Since(t0)}
+			results[i] = result{p.provider, label(p), err, time.Since(t0)}
 		}()
 	}
 	wg.Wait()
 	var parts []string
 	for _, r := range results {
+		if r.err != nil {
+			if st.QuotaFailed == nil {
+				st.QuotaFailed = map[string]time.Time{}
+			}
+			st.QuotaFailed[r.provider] = now
+		} else {
+			delete(st.QuotaFailed, r.provider)
+		}
 		switch {
 		case r.err == nil:
 			parts = append(parts, fmt.Sprintf("%s ok (%s)", r.source, r.took.Round(100*time.Millisecond)))

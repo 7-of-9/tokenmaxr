@@ -84,6 +84,9 @@ type Env struct {
 	// CodexQuota is a collector-owned file holding a fresh Codex rate-limit
 	// reading in Codex's rollout format ("" if none). OS home only.
 	CodexQuota string
+	// ClaudeQuota is the collector's own Claude Code usage reading
+	// (accountusage.ClaudeReading; "" if none). OS home only.
+	ClaudeQuota string
 	// AccountQuotas contains independent, account-bound provider snapshots.
 	// Sign-in methods and credentials belong to the provider adapters, not here.
 	AccountQuotas string

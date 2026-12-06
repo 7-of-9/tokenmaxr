@@ -450,7 +450,10 @@ type State struct {
 	// QuotaRefreshed is when each provider's client was last asked for a
 	// fresh quota meter (attempts, successful or not).
 	QuotaRefreshed map[string]time.Time `json:"quotaRefreshed,omitempty"`
-	ClockSkewMs    int64                `json:"clockSkewMs"`
+	// QuotaFailed is when each provider's last asking failed (cleared when
+	// one succeeds).
+	QuotaFailed map[string]time.Time `json:"quotaFailed,omitempty"`
+	ClockSkewMs int64                `json:"clockSkewMs"`
 
 	// Unauthorized is set on a 401: uploads stop (collection continues) until
 	// a re-install or the periodic retry succeeds.

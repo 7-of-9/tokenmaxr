@@ -70,6 +70,11 @@ export interface TokensSite {
   home: string
   /** The owner's pages, offered in the header once the owner is in. */
   ownerPages: Array<{ label: string; to: string }>
+  /**
+   * Pages for everyone, offered in the header to visitors (the owner sees ownerPages): d0m1.com's public prompts
+   * insights. Hidden from the visitors the ask-me gate keeps out (gate.ts), so nothing shows them it exists.
+   */
+  publicPages?: Array<{ label: string; to: string }>
   /** The viewer's access to the owner's pages (a hook: call it on every render). */
   useOwner(): Owner
   /** The sign-in controls, shown when the owner state asks for them. */
@@ -116,6 +121,7 @@ export const D0M1_SITE: TokensSite = {
   home: '/tokens',
   sheet: true,
   ownerPages: [{ label: 'Prompts', to: '/tokens/prompts' }, { label: 'Agents', to: '/tokens/agents' }],
+  publicPages: [{ label: 'Prompts', to: '/tokens/prompts' }],
   useOwner: useD0m1Owner,
   Controls: AuthControls,
   controlsIn: 'footer',

@@ -158,10 +158,52 @@ func (s *lineSession) rpc(ctx context.Context, what string, jsonrpc2 bool, id in
 	return r.Result, nil
 }
 
-// RefreshClaude asks Claude Code to refresh its usage meter. It runs with no
-// user settings (so no hooks), no MCP servers and no saved session, in a
-// neutral working directory, and sends control requests only.
-func RefreshClaude(ctx context.Context, userHome, workDir string) error {
+// ErrNoClaudeUsage: Claude Code answered, but with no plan usage (an API-key
+// login, or Claude could not say at the moment).
+var ErrNoClaudeUsage = errors.New("Claude Code had no plan usage to report")
+
+// ClaudeReading is the collector-owned file RefreshClaude writes: Claude
+// Code's own get_usage answer (the meters /usage and /status show, with their
+// one-decimal figures), and the account and organisation ~/.claude.json named
+// both before and after the call. internal/limits reads it. Unlike Claude
+// Code's cache in ~/.claude.json, which every running Claude Code session
+// rewrites, nothing else writes this file, so a session still holding an
+// account the machine has since signed out of can never put its meters under
+// the account now signed in.
+type ClaudeReading struct {
+	Schema      int             `json:"schema"`
+	FetchedAtMs int64           `json:"fetchedAtMs"`
+	AccountUUID string          `json:"accountUuid"`
+	OrgUUID     string          `json:"organizationUuid,omitempty"`
+	Utilization json.RawMessage `json:"utilization"`
+}
+
+// claudeLoginIDs is the account and organisation ~/.claude.json names ("" if
+// none).
+func claudeLoginIDs(userHome string) (acct, org string) {
+	b, err := os.ReadFile(filepath.Join(userHome, ".claude.json"))
+	if err != nil {
+		return "", ""
+	}
+	var f struct {
+		OAuth *struct {
+			AccountUUID string `json:"accountUuid"`
+			OrgUUID     string `json:"organizationUuid"`
+		} `json:"oauthAccount"`
+	}
+	if json.Unmarshal(b, &f) != nil || f.OAuth == nil {
+		return "", ""
+	}
+	return f.OAuth.AccountUUID, f.OAuth.OrgUUID
+}
+
+// RefreshClaude asks Claude Code for its usage meters, as /usage does, and
+// writes its answer to out (ClaudeReading). Claude Code also refreshes its own
+// ~/.claude.json cache. It runs with no user settings (so no hooks), no MCP
+// servers and no saved session, in a neutral working directory, and sends
+// control requests only. The answer is kept only when the same account was
+// signed in before and after the call.
+func RefreshClaude(ctx context.Context, userHome, workDir, out string, now func() time.Time) error {
 	exe := findClaude(userHome)
 	if exe == "" {
 		return ErrNoClaude
@@ -169,6 +211,7 @@ func RefreshClaude(ctx context.Context, userHome, workDir string) error {
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return errors.New("could not prepare the Claude quota reader")
 	}
+	acct, org := claudeLoginIDs(userHome)
 	cmd := exec.CommandContext(ctx, exe, "-p",
 		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--no-session-persistence", "--setting-sources", "local", "--strict-mcp-config")
@@ -178,10 +221,17 @@ func RefreshClaude(ctx context.Context, userHome, workDir string) error {
 	if err != nil {
 		return err
 	}
-	defer s.stop()
-	control := func(id string, request map[string]any) error {
+	stopped := false
+	stop := func() {
+		if !stopped {
+			stopped = true
+			s.stop()
+		}
+	}
+	defer stop()
+	control := func(id string, request map[string]any) ([]byte, error) {
 		if err := s.enc.Encode(map[string]any{"type": "control_request", "request_id": id, "request": request}); err != nil {
-			return fmt.Errorf("%s stopped", what)
+			return nil, fmt.Errorf("%s stopped", what)
 		}
 		line, err := s.await(ctx, what, func(l []byte) bool {
 			var m struct {
@@ -193,7 +243,7 @@ func RefreshClaude(ctx context.Context, userHome, workDir string) error {
 			return json.Unmarshal(l, &m) == nil && m.Type == "control_response" && m.Response.RequestID == id
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var m struct {
 			Response struct {
@@ -201,14 +251,58 @@ func RefreshClaude(ctx context.Context, userHome, workDir string) error {
 			} `json:"response"`
 		}
 		if json.Unmarshal(line, &m) != nil || m.Response.Subtype != "success" {
-			return fmt.Errorf("%s was refused", what)
+			return nil, fmt.Errorf("%s was refused", what)
 		}
-		return nil
+		return line, nil
 	}
-	if err := control("d0m1-init", map[string]any{"subtype": "initialize"}); err != nil {
+	if _, err := control("d0m1-init", map[string]any{"subtype": "initialize"}); err != nil {
 		return err
 	}
-	return control("d0m1-usage", map[string]any{"subtype": "get_usage", "skip_behaviors": true})
+	line, err := control("d0m1-usage", map[string]any{"subtype": "get_usage", "skip_behaviors": true})
+	if err != nil {
+		return err
+	}
+	reading, err := claudeReadingOf(line, acct, org, now())
+	// Claude Code saves its own cache as it exits; the login is compared
+	// once it has.
+	stop()
+	if err != nil || acct == "" || out == "" {
+		return err
+	}
+	if a2, o2 := claudeLoginIDs(userHome); a2 != acct || o2 != org {
+		// Signed in to another account or organisation meanwhile: whose
+		// meters these are is not known.
+		return nil
+	}
+	body, err := json.Marshal(reading)
+	if err != nil {
+		return fmt.Errorf("%s could not be encoded", what)
+	}
+	if writeAtomic(out, append(body, '\n')) != nil {
+		return errors.New("could not write the Claude quota reading")
+	}
+	return nil
+}
+
+// claudeReadingOf is the reading in Claude Code's get_usage control response
+// line, as account acct in organisation org read it at at.
+func claudeReadingOf(line []byte, acct, org string, at time.Time) (ClaudeReading, error) {
+	var m struct {
+		Response struct {
+			Response struct {
+				Available  bool            `json:"rate_limits_available"`
+				RateLimits json.RawMessage `json:"rate_limits"`
+			} `json:"response"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(line, &m) != nil {
+		return ClaudeReading{}, errors.New("Claude quota read returned an unreadable response")
+	}
+	r := m.Response.Response
+	if !r.Available || len(r.RateLimits) == 0 || r.RateLimits[0] != '{' {
+		return ClaudeReading{}, ErrNoClaudeUsage
+	}
+	return ClaudeReading{Schema: 1, FetchedAtMs: at.UnixMilli(), AccountUUID: acct, OrgUUID: org, Utilization: r.RateLimits}, nil
 }
 
 // RefreshGrok asks Grok's agent for its billing config, which Grok records

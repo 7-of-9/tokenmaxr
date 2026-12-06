@@ -200,11 +200,12 @@ func hashFn(k []byte) func(provider, nativeID string) string {
 // home) timeline in st, then the harvested evidence in ix.
 func (a *App) envFor(k []byte, cfg *store.Config, st *store.State, h homes.Home, ix *evidence.Index) *sources.Env {
 	key := h.Key()
-	codexQuota := ""
+	codexQuota, claudeQuota := "", ""
 	accountQuotas := ""
 	claudeSite, claudeBrowser := "", ""
 	if h.Kind == homes.KindOS {
 		codexQuota = paths.CodexQuota(a.Home)
+		claudeQuota = paths.ClaudeQuota(a.Home)
 		accountQuotas = filepath.Join(paths.Quota(a.Home), "accounts")
 		claudeSite = paths.ClaudeSite(a.Home)
 		claudeBrowser = paths.Browser(a.Home)
@@ -213,6 +214,7 @@ func (a *App) envFor(k []byte, cfg *store.Config, st *store.State, h homes.Home,
 		Home:          h.Path,
 		CodexHome:     h.CodexHome(a.CodexHome),
 		CodexQuota:    codexQuota,
+		ClaudeQuota:   claudeQuota,
 		AccountQuotas: accountQuotas,
 		ClaudeSite:    claudeSite,
 		ClaudeBrowser: claudeBrowser,

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -303,27 +304,9 @@ type claudeFile struct {
 		PlanName    string `json:"planDisplayName"`
 	} `json:"oauthAccount"`
 	Cache *struct {
-		FetchedAtMs int64  `json:"fetchedAtMs"`
-		AccountUUID string `json:"accountUuid"`
-		Utilization struct {
-			FiveHour *claudeWin `json:"five_hour"`
-			SevenDay *claudeWin `json:"seven_day"`
-			Extra    *struct {
-				IsEnabled      bool    `json:"is_enabled"`
-				Utilization    float64 `json:"utilization"`
-				DisabledReason string  `json:"disabled_reason"`
-			} `json:"extra_usage"`
-			Limits []struct {
-				Kind     string  `json:"kind"`
-				Percent  float64 `json:"percent"`
-				ResetsAt string  `json:"resets_at"`
-				Scope    *struct {
-					Model *struct {
-						DisplayName string `json:"display_name"`
-					} `json:"model"`
-				} `json:"scope"`
-			} `json:"limits"`
-		} `json:"utilization"`
+		FetchedAtMs int64      `json:"fetchedAtMs"`
+		AccountUUID string     `json:"accountUuid"`
+		Utilization claudeUtil `json:"utilization"`
 	} `json:"cachedUsageUtilization"`
 	// Resets is Claude Code's own record of whether the account holds an
 	// unused limit reset (times in milliseconds).
@@ -335,10 +318,108 @@ type claudeFile struct {
 	} `json:"unusedLimitResetStatusCache"`
 }
 
+// claudeUtil is Claude Code's usage answer: the get_usage control response's
+// rate_limits, which Claude Code also caches in ~/.claude.json.
+type claudeUtil struct {
+	FiveHour *claudeWin `json:"five_hour"`
+	SevenDay *claudeWin `json:"seven_day"`
+	Extra    *struct {
+		IsEnabled      bool    `json:"is_enabled"`
+		Utilization    float64 `json:"utilization"`
+		DisabledReason string  `json:"disabled_reason"`
+	} `json:"extra_usage"`
+	Limits []struct {
+		Kind    string  `json:"kind"`
+		Percent float64 `json:"percent"`
+		// PercentPrecise is the same figure to one decimal; Percent is
+		// rounded up from it.
+		PercentPrecise *float64 `json:"percent_precise"`
+		ResetsAt       string   `json:"resets_at"`
+		Scope          *struct {
+			Model *struct {
+				DisplayName string `json:"display_name"`
+			} `json:"model"`
+		} `json:"scope"`
+	} `json:"limits"`
+}
+
 type claudeWin struct {
-	Utilization  float64 `json:"utilization"`
-	ResetsAt     string  `json:"resets_at"`
-	LockedReason string  `json:"locked_reason"`
+	Utilization        float64  `json:"utilization"`
+	UtilizationPrecise *float64 `json:"utilization_precise"`
+	ResetsAt           string   `json:"resets_at"`
+	LockedReason       string   `json:"locked_reason"`
+}
+
+// precise is a Claude percentage to one decimal when Claude gave it (and it
+// agrees with the whole figure), else the whole figure.
+func precise(whole float64, p *float64) float64 {
+	if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) || *p < 0 || *p > 100 || math.Abs(*p-whole) > 1 {
+		return whole
+	}
+	return *p
+}
+
+// weekResets is when a reading's weekly window resets (nil if it has none).
+func (u *claudeUtil) weekResets() *time.Time {
+	for _, l := range u.Limits {
+		if l.Kind == "weekly_all" {
+			return parseRFC(l.ResetsAt)
+		}
+	}
+	if u.SevenDay != nil {
+		return parseRFC(u.SevenDay.ResetsAt)
+	}
+	return nil
+}
+
+// claudeOwnReading is the collector's own Claude Code reading
+// (accountusage.ClaudeReading).
+type claudeOwnReading struct {
+	Schema      int        `json:"schema"`
+	FetchedAtMs int64      `json:"fetchedAtMs"`
+	AccountUUID string     `json:"accountUuid"`
+	OrgUUID     string     `json:"organizationUuid"`
+	Utilization claudeUtil `json:"utilization"`
+}
+
+func readClaudeOwn(path string) *claudeOwnReading {
+	if path == "" {
+		return nil
+	}
+	if st, err := os.Stat(path); err != nil || st.Size() > 1<<20 {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var r claudeOwnReading
+	if json.Unmarshal(b, &r) != nil || r.Schema != 1 || r.AccountUUID == "" || r.FetchedAtMs <= 0 ||
+		unixAuto(r.FetchedAtMs).After(time.Now().Add(2*time.Minute)) {
+		return nil
+	}
+	return &r
+}
+
+// sameWeekSlack is how far two readings of one account's weekly window may
+// disagree on its reset (Claude's reset times wobble by about a second). Two
+// accounts' windows are hours apart unless they started within minutes of
+// each other.
+const sameWeekSlack = 10 * time.Minute
+
+// sameAccountWeek reports whether a cache read at cacheAt can be the account
+// of the collector's own earlier reading: its weekly window resets when the
+// own reading's does, or the own reading's window has passed. A cache that
+// does not (seen 2026-12-06: a session still on the account the machine had
+// signed out of wrote that account's meters under the new login's id) is
+// another account's.
+func sameAccountWeek(cache, own *claudeUtil, cacheAt time.Time) bool {
+	o, c := own.weekResets(), cache.weekResets()
+	if o == nil || c == nil || !o.After(cacheAt) {
+		return true
+	}
+	d := c.Sub(*o)
+	return d <= sameWeekSlack && d >= -sameWeekSlack
 }
 
 // claudeStatus is "full" only when Claude says the window is locked. Its
@@ -537,19 +618,42 @@ func claudeLimits(env *sources.Env) ([]model.LimitSnapshot, *claudeLogin) {
 		}
 	}
 	held := claudeHeldReset(env, &f, login, switched)
+	hash := func(id string) string {
+		if env.HashID == nil || id == "" {
+			return ""
+		}
+		return env.HashID(model.ProviderAnthropic, id)
+	}
+	var out []model.LimitSnapshot
+	// The collector's own reading names its account and organisation
+	// exactly; the plan and name are the login's when it is the same one.
+	own := readClaudeOwn(env.ClaudeQuota)
+	var ownAt time.Time
+	if own != nil {
+		ownAt = unixAuto(own.FetchedAtMs)
+		var who claudeLogin
+		if own.OrgUUID != "" {
+			who.org = hash("org|" + own.OrgUUID)
+		}
+		if login != nil && f.OAuth.AccountUUID == own.AccountUUID && f.OAuth.OrgUUID == own.OrgUUID {
+			who = *login
+		}
+		acct, q := hash(own.AccountUUID), model.AcctUnknown
+		if acct != "" {
+			q = model.AcctRecorded
+		}
+		out = append(out, claudeMeters(&own.Utilization, acct, q, who, ownAt)...)
+	}
 	if f.Cache == nil {
-		return held, login
+		return append(out, held...), login
 	}
 	uuid := f.Cache.AccountUUID
 	if uuid == "" && f.OAuth != nil {
 		uuid = f.OAuth.AccountUUID
 	}
-	acct, q := "", model.AcctUnknown
-	if env.HashID != nil && uuid != "" {
-		acct = env.HashID(model.ProviderAnthropic, uuid)
-		if acct != "" {
-			q = model.AcctRecorded
-		}
+	acct, q := hash(uuid), model.AcctUnknown
+	if acct != "" {
+		q = model.AcctRecorded
 	}
 	// The plan and organisation are the login's. They describe the cached
 	// meters only when the cache is the login's account: right after a
@@ -569,9 +673,19 @@ func claudeLimits(env *sources.Env) ([]model.LimitSnapshot, *claudeLogin) {
 		// read (a Team seat and the same person's personal organisation
 		// share an account): it is the other organisation's until Claude
 		// Code reads it again. The plan row stands in until then.
-		return held, login
+		return append(out, held...), login
 	}
-	u := f.Cache.Utilization
+	if own != nil && uuid == own.AccountUUID && observed.After(ownAt) && !sameAccountWeek(&f.Cache.Utilization, &own.Utilization, observed) {
+		// Another account's meters under this one's id (any running Claude
+		// Code session rewrites the cache): the own reading stands.
+		return append(out, held...), login
+	}
+	out = append(out, claudeMeters(&f.Cache.Utilization, acct, q, who, observed)...)
+	return append(out, held...), login
+}
+
+// claudeMeters are the plan windows of one Claude Code usage reading.
+func claudeMeters(u *claudeUtil, acct, q string, who claudeLogin, observed time.Time) []model.LimitSnapshot {
 	var out []model.LimitSnapshot
 	add := func(window, scope, detail, status string, used float64, hasUsed bool, resets *time.Time) {
 		if window == "" {
@@ -612,14 +726,14 @@ func claudeLimits(env *sources.Env) ([]model.LimitSnapshot, *claudeLogin) {
 			case "weekly_all":
 				win = u.SevenDay
 			}
-			add(claudeWindow(row.Kind), scope, "", claudeStatus(win), row.Percent, true, parseRFC(row.ResetsAt))
+			add(claudeWindow(row.Kind), scope, "", claudeStatus(win), precise(row.Percent, row.PercentPrecise), true, parseRFC(row.ResetsAt))
 		}
 	} else {
 		if u.FiveHour != nil {
-			add("session", "", "", claudeStatus(u.FiveHour), u.FiveHour.Utilization, true, parseRFC(u.FiveHour.ResetsAt))
+			add("session", "", "", claudeStatus(u.FiveHour), precise(u.FiveHour.Utilization, u.FiveHour.UtilizationPrecise), true, parseRFC(u.FiveHour.ResetsAt))
 		}
 		if u.SevenDay != nil {
-			add("week", "", "", claudeStatus(u.SevenDay), u.SevenDay.Utilization, true, parseRFC(u.SevenDay.ResetsAt))
+			add("week", "", "", claudeStatus(u.SevenDay), precise(u.SevenDay.Utilization, u.SevenDay.UtilizationPrecise), true, parseRFC(u.SevenDay.ResetsAt))
 		}
 	}
 	if u.Extra != nil {
@@ -631,7 +745,7 @@ func claudeLimits(env *sources.Env) ([]model.LimitSnapshot, *claudeLogin) {
 		}
 		add("extra", "", detail, status, u.Extra.Utilization, true, nil)
 	}
-	return append(out, held...), login
+	return out
 }
 
 // claudeResetCheckKeep is how long Claude Code itself trusts its record of an

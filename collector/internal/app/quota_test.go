@@ -14,6 +14,7 @@ import (
 	"github.com/7-of-9/tokenmaxr/collector/internal/logx"
 	"github.com/7-of-9/tokenmaxr/collector/internal/model"
 	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
+	"github.com/7-of-9/tokenmaxr/collector/internal/recent"
 	"github.com/7-of-9/tokenmaxr/collector/internal/store"
 )
 
@@ -107,4 +108,55 @@ func TestRefreshQuotasCadenceAndToggles(t *testing.T) {
 	// No refresher (tests, nil): nothing runs.
 	a.RefreshQuota = nil
 	a.refreshQuotas(context.Background(), &cfg, st, deadline())
+}
+
+// While Claude Code is in use here, it is asked every tick; once it has been
+// idle for claudeInUseFor, or after a failed reading, every quotaRefreshEvery.
+func TestClaudeRefreshWhileInUse(t *testing.T) {
+	now := time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC)
+	calls := map[string]int{}
+	fail := false
+	var mu sync.Mutex
+	a := &App{Home: t.TempDir(), Log: logx.Discard(), Now: func() time.Time { return now },
+		RefreshQuota: func(_ context.Context, provider string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			calls[provider]++
+			if fail && provider == model.ProviderAnthropic {
+				return errors.New("Claude quota read timed out")
+			}
+			return nil
+		}}
+	cfg := store.DefaultConfig()
+	st := &store.State{}
+	st.RecentWindow().Providers[model.ProviderAnthropic] = &recent.Provider{LastTS: now.Add(-2 * time.Minute)}
+	tick := func(d time.Duration) {
+		now = now.Add(d)
+		a.refreshQuotas(context.Background(), &cfg, st, now.Add(time.Minute))
+	}
+	tick(0)
+	tick(61 * time.Second)
+	if calls[model.ProviderAnthropic] != 2 || calls[model.ProviderOpenAI] != 1 {
+		t.Fatalf("in use, a minute later: %v", calls)
+	}
+	// A failed reading: back to every five minutes until one succeeds.
+	fail = true
+	tick(61 * time.Second)
+	tick(61 * time.Second)
+	if calls[model.ProviderAnthropic] != 3 {
+		t.Fatalf("asked again a minute after a failure: %v", calls)
+	}
+	fail = false
+	st.Recent[model.ProviderAnthropic].LastTS = now.Add(quotaRefreshEvery - time.Minute) // still in use
+	tick(quotaRefreshEvery)
+	tick(61 * time.Second)
+	if calls[model.ProviderAnthropic] != 5 || st.QuotaFailed[model.ProviderAnthropic] != (time.Time{}) {
+		t.Fatalf("not every minute again after a success: %v %v", calls, st.QuotaFailed)
+	}
+	// Idle for ten minutes: every five minutes.
+	st.Recent[model.ProviderAnthropic].LastTS = now.Add(-claudeInUseFor)
+	tick(61 * time.Second)
+	if calls[model.ProviderAnthropic] != 5 {
+		t.Fatalf("idle, asked a minute later: %v", calls)
+	}
 }

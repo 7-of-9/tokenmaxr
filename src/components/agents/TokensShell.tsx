@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 // The GitHub Pages build (vite.pages.config.ts) swaps d0m1.com's footer for nothing.
 import Footer from '../Footer'
+import { useGateBlocked } from './gate'
 import { useTokensSite } from './site'
 import '../GalleryPage.css'
 import './agents-base.css'
@@ -34,7 +35,14 @@ const TokensShell = ({ crumbs, className = '', children }: TokensShellProps) => 
   const { home, Controls, Header } = site
   const tokenRoute = location.pathname === home || location.pathname.startsWith(home.endsWith('/') ? home : `${home}/`)
   const showPrivatePages = owner.status === 'owner'
-  const headerCrumbs = tokenRoute && showPrivatePages ? [{ label: 'tokens', to: home }] : crumbs
+  // Visitors get the site's public pages (d0m1.com: Prompts) beside "tokens", on /tokens and on those pages, as the
+  // owner gets his; never the visitors the ask-me gate keeps out (gate.ts), so nothing shows them the page exists.
+  const blocked = useGateBlocked()
+  const publicPages = !showPrivatePages && !blocked ? (site.publicPages ?? []) : []
+  const publicHere = tokenRoute && publicPages.length > 0 && (location.pathname === home || publicPages.some(page => page.to === location.pathname))
+  const navPages = showPrivatePages ? site.ownerPages : publicHere ? publicPages : []
+  const collapsed = tokenRoute && (showPrivatePages || publicHere)
+  const headerCrumbs = collapsed ? [{ label: 'tokens', to: home }] : crumbs
   const parent = crumbs.length > 1 ? (crumbs[crumbs.length - 2].to ?? site.root.to) : site.root.to
 
   // As on /projects, "<" is the browser's back; a page opened directly goes up one level instead. Above the Pages
@@ -84,10 +92,10 @@ const TokensShell = ({ crumbs, className = '', children }: TokensShellProps) => 
               <span className="path-component root">/</span>
               {headerCrumbs.map((crumb, index) => {
                 const last = index === headerCrumbs.length - 1
-                const current = last && !(tokenRoute && showPrivatePages && location.pathname !== home)
+                const current = last && !(collapsed && location.pathname !== home)
                 return (
                   <Fragment key={crumb.label}>
-                    {crumb.to && (!last || (tokenRoute && showPrivatePages)) ? (
+                    {crumb.to && (!last || collapsed) ? (
                       <Link className="path-component" to={crumb.to} aria-current={current ? 'page' : undefined}>
                         {crumb.label}
                       </Link>
@@ -101,10 +109,10 @@ const TokensShell = ({ crumbs, className = '', children }: TokensShellProps) => 
                 )
               })}
             </span>
-            {showPrivatePages && (
+            {navPages.length > 0 && (
               <span className={`tokens-private-pages${tokenRoute ? '' : ' tokens-private-pages--aside'}`}>
                 {tokenRoute && <span className="tokens-private-pages__separator" aria-hidden="true">/</span>}
-                {site.ownerPages.map(page => (
+                {navPages.map(page => (
                   <Link key={page.to} to={page.to} aria-current={location.pathname === page.to ? 'page' : undefined}>{page.label}</Link>
                 ))}
               </span>

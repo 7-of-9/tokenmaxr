@@ -109,6 +109,10 @@ func Bin(home string) string     { return filepath.Join(home, "bin") }
 func Quota(home string) string      { return filepath.Join(home, "quota") }
 func CodexQuota(home string) string { return filepath.Join(Quota(home), "codex-rate-limits.jsonl") }
 
+// ClaudeQuota is the collector's own Claude Code usage reading
+// (accountusage.ClaudeReading).
+func ClaudeQuota(home string) string { return filepath.Join(Quota(home), "claude-usage.json") }
+
 // Browser holds the collector's own browser profiles, one per Claude account
 // signed in to the Claude website, and ClaudeSite the readings of its usage
 // page (internal/accountusage/claude_web*.go). Neither is one of the
