@@ -25,6 +25,7 @@ type Sent struct {
 	path  string
 	sha   map[string]bool
 	stems map[string]bool
+	skips int
 }
 
 // LoadSent reads the record at path (absent: nothing sent yet).
@@ -46,6 +47,8 @@ func LoadSent(path string) (*Sent, error) {
 		}
 		if parts[0] != "skip" {
 			s.sha[parts[0]] = true
+		} else if !s.stems[parts[1]+"|"+parts[2]] {
+			s.skips++
 		}
 		s.stems[parts[1]+"|"+parts[2]] = true
 	}
@@ -90,9 +93,26 @@ func (s *Sent) Add(sha, app, stem string) error {
 	}
 	if sha != "skip" {
 		s.sha[sha] = true
+	} else if !s.stems[app+"|"+stem] {
+		s.skips++
 	}
 	s.stems[app+"|"+stem] = true
 	return nil
+}
+
+// Uploaded is how many dictations are in the storage from here: sent, or
+// found there already (each distinct audio once).
+func (s *Sent) Uploaded() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sha)
+}
+
+// Skipped is how many were not sent for being over MaxAudio.
+func (s *Sent) Skipped() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.skips
 }
 
 // BlobBase is the blob endpoint of a storage account (tests point it at a

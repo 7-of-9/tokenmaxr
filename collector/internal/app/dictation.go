@@ -34,6 +34,11 @@ const (
 	dictationDeniedWait = time.Hour
 	// dictationLogEvery spaces the backfill's progress lines.
 	dictationLogEvery = 10 * time.Minute
+	// dictationWaitPoll is how often a machine without the settings looks
+	// for them (owner direction 2026-12-07, through the voice project: "Why
+	// can't it upload it immediately?"); one that has them looks hourly
+	// (fleetPollEvery) for a renewal or a withdrawal.
+	dictationWaitPoll = 2 * time.Minute
 )
 
 func dictationSettings(d *store.DictationSecrets) dictation.Settings {
@@ -56,13 +61,17 @@ func (a *App) fleetDictation(ctx context.Context, cfg *store.Config, sec *store.
 	d := &st.Dictation
 	now := a.Now()
 	retry := d.LastError == "" || now.Sub(d.Polled) >= fleetRetryEvery
+	every := fleetPollEvery
+	if sec.Dictation == nil {
+		every = dictationWaitPoll
+	}
 	switch {
 	case sec.Dictation != nil && sec.Dictation.Own:
 		s := dictationSettings(sec.Dictation)
 		if retry && (d.Shared != dictation.Fingerprint(sec.Key(), s) || now.Sub(d.SharedAt) >= fleetReshareEvery) {
 			a.shareDictation(ctx, cfg, *sec, st)
 		}
-	case now.Sub(d.Polled) >= fleetPollEvery || d.LastError != "" && retry:
+	case now.Sub(d.Polled) >= every || d.Polled.After(now) || d.LastError != "" && retry:
 		a.adoptDictation(ctx, cfg, sec, st)
 	}
 }
@@ -266,6 +275,18 @@ func (a *App) dictationPass(ctx context.Context, cfg *store.Config, sec store.Se
 	r := p.Run(pctx, srcs)
 	cancel()
 	d.Sent += r.Sent
+	d.Waiting = r.Left
+	if r.Sent > 0 {
+		d.LastSentAt = a.Now()
+	}
+	switch {
+	case r.Battery:
+		d.Outcome = "battery"
+	case r.Failed:
+		d.Outcome = "failed"
+	default:
+		d.Outcome = ""
+	}
 	switch {
 	case r.Denied:
 		d.DeniedUntil = now.Add(dictationDeniedWait)

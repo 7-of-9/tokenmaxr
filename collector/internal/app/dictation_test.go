@@ -131,6 +131,55 @@ func TestDictationDropShareAdoptSend(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("%d dictations sent", n)
 		}
+		// Each machine reports how it stands, counts only, and the app
+		// lists every machine's, this one's from its own records.
+		api.mu.Lock()
+		reps := map[string]map[string]any{}
+		for id, r := range api.dictationStatus {
+			reps[id] = r
+		}
+		api.mu.Unlock()
+		secA, _ := store.LoadSecrets(a.Home)
+		secB, _ := store.LoadSecrets(b.Home)
+		if ra, rb := reps[secA.MachineID], reps[secB.MachineID]; ra["state"] != "source" || rb["state"] != "up-to-date" || rb["uploaded"] != float64(1) || rb["app"] != "whispertyping" || rb["lastSentAt"] == nil {
+			t.Fatalf("reports: %v", reps)
+		}
+		for _, r := range reps {
+			raw, _ := json.Marshal(r)
+			if strings.Contains(string(raw), "invented") || strings.Contains(string(raw), "2026-12-06 09") {
+				t.Fatalf("a report carries a dictation: %s", raw)
+			}
+		}
+		var fd fleetDictations
+		if !fd.read(ctx, b) {
+			t.Fatal("the app read no reports")
+		}
+		cfgB, _ := store.LoadConfig(b.Home)
+		stB, _ := store.LoadState(b.Home)
+		ms := b.dictationMachines(&cfgB, secB, stB, fd.all())
+		if len(ms) != 2 {
+			t.Fatalf("machines %+v", ms)
+		}
+		for _, m := range ms {
+			switch {
+			case m.Here && (m.Uploaded != 1 || m.State != "up-to-date" || m.LastSentAt.IsZero()):
+				t.Fatalf("here %+v", m)
+			case !m.Here && m.State != "source":
+				t.Fatalf("other %+v", m)
+			}
+		}
+		// An unchanged report is not sent again within the half hour.
+		api.mu.Lock()
+		at := api.dictationStatus[secB.MachineID]["updatedAt"]
+		api.dictationStatus[secB.MachineID]["updatedAt"] = "marker"
+		api.mu.Unlock()
+		tick(t, b, TickOptions{})
+		api.mu.Lock()
+		again := api.dictationStatus[secB.MachineID]["updatedAt"]
+		api.mu.Unlock()
+		if again != "marker" || at == nil {
+			t.Fatal("an unchanged report was sent again")
+		}
 		// The machine that took the drop sends none, though it has the same
 		// archive here.
 		tick(t, a, TickOptions{})

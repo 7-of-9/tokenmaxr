@@ -374,6 +374,8 @@ func (a *App) Tick(ctx context.Context, o TickOptions) (TickReport, error) {
 	// Dictations, sealed to the voice project's key, with what is left of
 	// the budget (internal/dictation).
 	a.dictationPass(ctx, &cfg, sec, st, deadline)
+	// How it stands, for the app's window on every machine.
+	a.reportDictation(ctx, &cfg, sec, st)
 
 	st.LastTick = start
 	st.LastTickMs = a.Now().Sub(start).Milliseconds()

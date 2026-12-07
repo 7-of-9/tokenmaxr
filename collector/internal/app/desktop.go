@@ -148,6 +148,8 @@ type Desktop struct {
 	// limits the server's limit rows (the dashboard's lines), likewise.
 	fleet  fleetOwners
 	limits fleetLimits
+	// dicts are the machines' dictation reports (dictation_status.go).
+	dicts fleetDictations
 	// uploadPeak is the largest queue since it was last empty (the size of
 	// the upload in progress).
 	uploadPeak int
@@ -601,7 +603,8 @@ func (d *Desktop) collect() {
 		// The fleet's Claude accounts and the dashboard's lines, outside
 		// the tick's lock: only the app shows them.
 		owners := d.fleet.read(d.ctx, d.a)
-		if lines := d.limits.read(d.ctx, d.a); owners || lines {
+		lines := d.limits.read(d.ctx, d.a)
+		if dicts := d.dicts.read(d.ctx, d.a); owners || lines || dicts {
 			d.load(nil)
 		}
 		d.mu.Lock()
@@ -729,6 +732,9 @@ func (d *Desktop) load(st *store.State) {
 		in.Web.Accounts = append(in.Web.Accounts, web[i].WebAccount)
 	}
 	in.Web.Others = others
+	if st != nil {
+		in.Dictations = d.a.dictationMachines(&cfg, sec, st, d.dicts.all())
+	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()

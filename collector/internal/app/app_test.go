@@ -49,6 +49,9 @@ type fakeAPI struct {
 	// fleetDictation is the fleet's shared dictation settings, kept the same
 	// way (/api/fleet/dictation).
 	fleetDictation *fakeFleetGitHub
+	// dictationStatus are the machines' dictation reports, by machine id
+	// (/api/fleet/dictation/status).
+	dictationStatus map[string]map[string]any
 	// fleetEscrowed: the server keeps the fleet key (a fleet linked from
 	// the browser), as PUT reports.
 	fleetEscrowed bool
@@ -164,6 +167,38 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 			case http.MethodDelete:
 				f.fleetDictation = nil
 				w.WriteHeader(204)
+			default:
+				w.WriteHeader(405)
+			}
+		case "/api/fleet/dictation/status":
+			by := f.machine(r)
+			if by == "" {
+				w.WriteHeader(401)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet:
+				out := []map[string]any{}
+				for id, rep := range f.dictationStatus {
+					row := map[string]any{"id": id, "label": id}
+					for k, v := range rep {
+						row[k] = v
+					}
+					out = append(out, row)
+				}
+				json.NewEncoder(w).Encode(map[string]any{"machines": out})
+			case http.MethodPut:
+				var rep map[string]any
+				if json.NewDecoder(r.Body).Decode(&rep) != nil || rep["state"] == nil {
+					w.WriteHeader(400)
+					return
+				}
+				if f.dictationStatus == nil {
+					f.dictationStatus = map[string]map[string]any{}
+				}
+				rep["updatedAt"] = time.Now().UTC().Format(time.RFC3339)
+				f.dictationStatus[by] = rep
+				json.NewEncoder(w).Encode(map[string]any{"updatedAt": rep["updatedAt"]})
 			default:
 				w.WriteHeader(405)
 			}

@@ -25,7 +25,8 @@ const CopiedText = "  copied"
 // DashboardText is the action row that opens the GitHub dashboard.
 const DashboardText = "Open GitHub dashboard"
 
-// Popup is the machine heading and providers, then a rule and actions:
+// Popup is the machine heading and providers, the dictations
+// (DictationRows), then a rule and actions:
 // the GitHub dashboard, the Settings section (SettingsRows), Open log and
 // Quit, which stays last.
 // There is no Sync row (showing the UI syncs) and no Pin row (the main
@@ -33,6 +34,7 @@ const DashboardText = "Open GitHub dashboard"
 // "sync now" from ui menu - not needed; remove pin to screen").
 func Popup(v View) []PanelLine {
 	out := panel(v, v.Web)
+	out = append(out, DictationRows(v.Dictations, v.DictationTotal)...)
 	out = append(out, PanelLine{Kind: LineRule})
 	if v.Dashboard != "" {
 		out = append(out, PanelLine{Text: DashboardText, Kind: LineAction, Action: ActDashboard})

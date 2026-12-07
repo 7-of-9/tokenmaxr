@@ -21,7 +21,20 @@ import (
 type Source struct {
 	App string // "whispertyping", "talkify"
 	Dir string
+	// Settle is how old both files of a dictation must be before it is
+	// sent: the app may still be writing them.
+	Settle time.Duration
 }
+
+// Settling times (owner direction 2026-12-07, through the voice project:
+// "Why can't it upload it immediately?"): WhisperTyping writes a dictation's
+// two files within moments of each other, so a few seconds; the voice
+// project's listener renames the .json in last, so a pair whose .json is
+// there is complete.
+const (
+	whisperSettle  = 10 * time.Second
+	listenerSettle = 0
+)
 
 // Sources is where the dictation apps keep their archives on this machine,
 // in order of preference for each app: WhisperTyping's on Windows; on a Mac,
@@ -33,14 +46,14 @@ func Sources() []Source {
 	switch runtime.GOOS {
 	case "windows":
 		if d := os.Getenv("LOCALAPPDATA"); d != "" {
-			out = append(out, Source{App: "whispertyping", Dir: filepath.Join(d, "WhisperTyping", "Archive")})
+			out = append(out, Source{App: "whispertyping", Dir: filepath.Join(d, "WhisperTyping", "Archive"), Settle: whisperSettle})
 		}
 	case "darwin":
 		if h, err := os.UserHomeDir(); err == nil {
 			support := filepath.Join(h, "Library", "Application Support")
 			out = append(out,
-				Source{App: "talkify", Dir: filepath.Join(support, "DMVoiceListener", "Archive")},
-				Source{App: "talkify", Dir: filepath.Join(support, "Talkify", "Archive")})
+				Source{App: "talkify", Dir: filepath.Join(support, "DMVoiceListener", "Archive"), Settle: listenerSettle},
+				Source{App: "talkify", Dir: filepath.Join(support, "Talkify", "Archive"), Settle: whisperSettle})
 		}
 	}
 	return out
@@ -73,10 +86,6 @@ type Dictation struct {
 	Size      int64  // of the audio
 }
 
-// SettleFor is how old both files of a dictation must be before it is sent:
-// the app may still be writing them.
-const SettleFor = 2 * time.Minute
-
 // maxJSON bounds a dictation's .json.
 const maxJSON = 4 << 20
 
@@ -91,7 +100,7 @@ var (
 // says are done (by app and stem, before any file of theirs is opened). A
 // dictation is finished when its .json parses, its audio file is there and
 // not empty, it was not cancelled, its recorded length is more than zero
-// (WhisperTyping's AudioLength), and both files are SettleFor old. An absent
+// (WhisperTyping's AudioLength), and both files are src.Settle old. An absent
 // archive is no dictations.
 func Scan(src Source, now time.Time, skip func(app, stem string) bool) ([]Dictation, error) {
 	days, err := os.ReadDir(src.Dir)
@@ -116,7 +125,7 @@ func Scan(src Source, now time.Time, skip func(app, stem string) bool) ([]Dictat
 			if !ok || !stemRE.MatchString(stem) || !strings.HasPrefix(stem, d.Name()) || (skip != nil && skip(src.App, stem)) {
 				continue
 			}
-			if x, ok := finished(src.App, dir, stem, now); ok {
+			if x, ok := finished(src, dir, stem, now); ok {
 				out = append(out, x)
 			}
 		}
@@ -132,10 +141,11 @@ type appMeta struct {
 	Cancelled   *bool    `json:"Cancelled"`
 }
 
-func finished(app, dir, stem string, now time.Time) (Dictation, bool) {
+func finished(src Source, dir, stem string, now time.Time) (Dictation, bool) {
+	app := src.App
 	jsonPath := filepath.Join(dir, stem+".json")
 	ji, err := os.Stat(jsonPath)
-	if err != nil || !ji.Mode().IsRegular() || ji.Size() > maxJSON || now.Sub(ji.ModTime()) < SettleFor {
+	if err != nil || !ji.Mode().IsRegular() || ji.Size() > maxJSON || now.Sub(ji.ModTime()) < src.Settle {
 		return Dictation{}, false
 	}
 	b, err := os.ReadFile(jsonPath)
@@ -162,7 +172,7 @@ func finished(app, dir, stem string, now time.Time) (Dictation, bool) {
 		}
 		p := filepath.Join(dir, stem+"."+t)
 		ai, err := os.Stat(p)
-		if err != nil || !ai.Mode().IsRegular() || ai.Size() == 0 || now.Sub(ai.ModTime()) < SettleFor {
+		if err != nil || !ai.Mode().IsRegular() || ai.Size() == 0 || now.Sub(ai.ModTime()) < src.Settle {
 			continue
 		}
 		return Dictation{App: app, Stem: stem, Audio: p, JSON: jsonPath, AudioType: t, Size: ai.Size()}, true

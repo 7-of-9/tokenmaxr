@@ -170,13 +170,13 @@ func TestScan(t *testing.T) {
 	writeDictation(t, arch, "2026-12-06", "2026-12-06 09-05-00", "mp3", `{"AudioFormat":"mp3"}`, []byte("e"), old) // no length
 	writeDictation(t, arch, "2026-12-06", "2026-12-06 09-06-00", "mp3", `not json`, []byte("f"), old)
 	writeDictation(t, arch, "2026-12-06", "2026-12-06 09-07-00", "mp3", ok, []byte{}, old)                      // empty audio
-	writeDictation(t, arch, "2026-12-07", "2026-12-07 11-59-00", "mp3", ok, []byte("g"), now.Add(-time.Minute)) // still settling
+	writeDictation(t, arch, "2026-12-07", "2026-12-07 11-59-55", "mp3", ok, []byte("g"), now.Add(-5*time.Second)) // still settling
 	writeDictation(t, arch, "2026-12-07", "2026-12-06 08-00-00", "mp3", ok, []byte("h"), old)                   // not its day's
 	writeDictation(t, arch, "2026-12-07", "notes", "mp3", ok, []byte("i"), old)
 	writeDictation(t, arch, "2026-12-05", "2026-12-05 10-00-00", "mp3", `{"AudioLength":900,"AudioFormat":"MP3"}`, []byte("j"), old)
 	os.MkdirAll(filepath.Join(arch, "not-a-day"), 0o755)
 
-	got, err := Scan(Source{App: "whispertyping", Dir: arch}, now, nil)
+	got, err := Scan(Source{App: "whispertyping", Dir: arch, Settle: whisperSettle}, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,11 +191,20 @@ func TestScan(t *testing.T) {
 		t.Fatalf("%+v", got[0])
 	}
 	skip := func(app, stem string) bool { return app == "whispertyping" && stem == "2026-12-06 09-00-00" }
-	if got, _ := Scan(Source{App: "whispertyping", Dir: arch}, now, skip); len(got) != 2 {
+	if got, _ := Scan(Source{App: "whispertyping", Dir: arch, Settle: whisperSettle}, now, skip); len(got) != 2 {
 		t.Fatalf("skip: %d", len(got))
 	}
 	if got, err := Scan(Source{App: "whispertyping", Dir: filepath.Join(arch, "absent")}, now, nil); err != nil || got != nil {
 		t.Fatal("an absent archive")
+	}
+	// The listener's pair is complete once its .json is there: no wait.
+	listen := t.TempDir()
+	writeDictation(t, listen, "2026-12-07", "2026-12-07 11-59-59", "wav", `{"app":"talkify","via":"listener"}`, []byte("k"), now)
+	if got, _ := Scan(Source{App: "talkify", Dir: listen, Settle: listenerSettle}, now, nil); len(got) != 1 || got[0].AudioType != "wav" {
+		t.Fatalf("listener: %+v", got)
+	}
+	if got, _ := Scan(Source{App: "whispertyping", Dir: listen, Settle: whisperSettle}, now, nil); len(got) != 0 {
+		t.Fatal("a WhisperTyping pair 0 s old was taken")
 	}
 	// The pass leaves the archive as it was.
 }

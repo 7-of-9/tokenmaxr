@@ -337,6 +337,45 @@ func (c *Client) DeleteFleetDictation(ctx context.Context) error {
 	return err
 }
 
+// DictationStatus is how one machine's dictation upload stands (SPEC
+// "Dictations"): counts, a state word, the dictation app and when the last
+// dictation went up. It holds no word of any dictation.
+type DictationStatus struct {
+	// ID and Label are the server's machine id and label (GET only).
+	ID         string `json:"id,omitempty"`
+	Label      string `json:"label,omitempty"`
+	State      string `json:"state"`
+	App        string `json:"app,omitempty"`
+	Uploaded   int    `json:"uploaded"`
+	Waiting    int    `json:"waiting"`
+	TooLarge   int    `json:"tooLarge"`
+	LastSentAt string `json:"lastSentAt,omitempty"`
+	UpdatedAt  string `json:"updatedAt,omitempty"`
+}
+
+const fleetDictationStatusPath = "/api/fleet/dictation/status"
+
+// PutDictationStatus reports this machine's dictation upload.
+func (c *Client) PutDictationStatus(ctx context.Context, s DictationStatus) error {
+	s.ID, s.Label, s.UpdatedAt = "", "", ""
+	body, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPut, fleetDictationStatusPath, body, nil)
+}
+
+// GetDictationStatus returns every enrolled machine's last report.
+func (c *Client) GetDictationStatus(ctx context.Context) ([]DictationStatus, error) {
+	var out struct {
+		Machines []DictationStatus `json:"machines"`
+	}
+	if err := c.do(ctx, http.MethodGet, fleetDictationStatusPath, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Machines, nil
+}
+
 // FleetLimits is GET /api/fleet/limits's answer: every account's plan
 // windows, its email and payer, as the dashboard reads them, and which
 // accounts the page tracks (dash.Tracked; the rest are in its Other list).

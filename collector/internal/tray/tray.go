@@ -92,6 +92,8 @@ type Input struct {
 	Settings SettingsState
 	// Web is the Claude accounts section's state.
 	Web WebSection
+	// Dictations are the fleet's machines' dictation uploads.
+	Dictations []DictationMachine
 }
 
 // View is what the app shows for an Input.
@@ -131,6 +133,10 @@ type View struct {
 	Settings SettingsState
 	// Web is the Claude accounts section (WebRows).
 	Web WebSection
+	// Dictations are the dictations section's lines (DictationRows), and
+	// DictationTotal what all machines have in the storage.
+	Dictations     []DictationLine
+	DictationTotal int
 }
 
 // recentEvent is how new a provider's latest event must be for its age and
@@ -205,6 +211,10 @@ func Evaluate(in Input) View {
 		Publishing: in.GitHub != "",
 		Settings:   in.Settings,
 		Web:        in.Web,
+		Dictations: dictationLines(in.Dictations, in.Now),
+	}
+	for _, m := range in.Dictations {
+		v.DictationTotal += m.Uploaded
 	}
 	if in.SetUp {
 		v.Fleet = in.Fleet

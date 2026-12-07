@@ -741,6 +741,17 @@ type DictationState struct {
 	// PassAt is when the last sending pass ran (one at most every
 	// dictationPassEvery, however often the machine ticks).
 	PassAt time.Time `json:"passAt,omitzero"`
+	// Waiting is what the last pass left to send, LastSentAt when the last
+	// dictation went up and Outcome how the last pass ended ("battery",
+	// "failed" or ""): what this machine reports (SPEC "Dictations").
+	Waiting    int       `json:"waiting,omitempty"`
+	LastSentAt time.Time `json:"lastSentAt,omitzero"`
+	Outcome    string    `json:"outcome,omitempty"`
+	// Reported is the last report the server took, ReportedAt when;
+	// ReportError the last failure (logged once).
+	Reported    string    `json:"reported,omitempty"`
+	ReportedAt  time.Time `json:"reportedAt,omitzero"`
+	ReportError string    `json:"reportError,omitempty"`
 	// Sent counts the dictations sent from this machine.
 	Sent int `json:"sent,omitempty"`
 }
