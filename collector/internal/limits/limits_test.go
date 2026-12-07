@@ -476,9 +476,8 @@ func TestClaudeSiteResets(t *testing.T) {
 		t.Fatalf("credit row: %+v", c)
 	}
 
-	// What the Console says is left: a second row, of scope "left", lapsing
-	// when the grant does; and the monthly row says when the profile is not
-	// signed in to the Console.
+	// The monthly row says when the reading profile is not signed in to the
+	// Console.
 	credit := func(console string) []model.LimitSnapshot {
 		t.Helper()
 		reading := fmt.Sprintf(`{"schema":1,"accountUuid":"acct-2","email":"Other@Example.com","organizationUuid":"org-2","observedAt":%q,"resets":[],"credit":{"monthly":20000,"currency":"USD","nextGrantAt":%q},"console":%s}`,
@@ -492,31 +491,63 @@ func TestClaudeSiteResets(t *testing.T) {
 		}
 		return out
 	}
-	lapses := now.Add(9 * 24 * time.Hour)
-	credits = credit(fmt.Sprintf(`{"state":"ok","remaining":12345,"granted":20000,"currency":"USD","expiresAt":%q,"observedAt":%q}`,
-		lapses.Format(time.RFC3339), now.Add(-9*time.Minute).Format(time.RFC3339)))
-	if len(credits) != 2 || credits[0].Scope != CreditMonthly || credits[0].Status != "" {
-		t.Fatalf("with the Console: %+v", credits)
-	}
-	l := credits[1]
-	if l.Scope != CreditLeft || l.Window != "credit" || l.Remaining == nil || *l.Remaining != 12345 || l.Total == nil || *l.Total != 20000 ||
-		l.Currency != "USD" || l.ResetsAt == nil || !l.ResetsAt.Equal(lapses) || !l.ObservedAt.Equal(now.Add(-9*time.Minute)) ||
-		l.Acct != "a_acct-2" || l.Org != "a_org|org-2" || l.ID == credits[0].ID {
-		t.Fatalf("left row: %+v", l)
-	}
-	// None granted yet (between grants): none left of the month's amount.
-	credits = credit(fmt.Sprintf(`{"state":"ok","remaining":0,"granted":0,"observedAt":%q}`, now.Add(-9*time.Minute).Format(time.RFC3339)))
-	if len(credits) != 2 || *credits[1].Remaining != 0 || *credits[1].Total != 20000 || credits[1].ResetsAt == nil || !credits[1].ResetsAt.Equal(next) {
-		t.Fatalf("none granted: %+v", credits)
-	}
 	credits = credit(fmt.Sprintf(`{"state":"signed-out","remaining":0,"granted":0,"observedAt":%q}`, now.Add(-9*time.Minute).Format(time.RFC3339)))
 	if len(credits) != 1 || credits[0].Status != CreditConsoleSignedOut {
 		t.Fatalf("signed out of the Console: %+v", credits)
 	}
-	// An answer that makes no sense sends no row.
-	credits = credit(fmt.Sprintf(`{"state":"ok","remaining":300,"granted":200,"observedAt":%q}`, now.Add(-9*time.Minute).Format(time.RFC3339)))
+	// The page's own Console answer sends no row of what is left: that
+	// comes from the Console sessions' readings.
+	credits = credit(fmt.Sprintf(`{"state":"ok","remaining":12345,"granted":20000,"observedAt":%q}`, now.Add(-9*time.Minute).Format(time.RFC3339)))
+	if len(credits) != 1 || credits[0].Status != "" {
+		t.Fatalf("with the Console: %+v", credits)
+	}
+
+	// What a Console session here said is left, in whichever profile (owner
+	// direction 2026-12-07): a row of scope "left", on the line of the
+	// Console's account (the claude.ai account) and the claude.ai
+	// organisation the Console's is linked to, lapsing when the grant does.
+	const consoleAcct, claudeOrg = "0a0a0a0a-0000-4000-8000-00000000000a", "0b0b0b0b-0000-4000-8000-00000000000b"
+	os.MkdirAll(filepath.Join(site, "console"), 0o700)
+	left := func(c string) []model.LimitSnapshot {
+		t.Helper()
+		reading := fmt.Sprintf(`{"schema":1,"accountUuid":%q,"email":"Other@Example.com","organizationUuid":%q,"consoleOrganizationUuid":"0c0c0c0c-0000-4000-8000-00000000000c","monthly":20000,"credit":%s}`,
+			consoleAcct, claudeOrg, c)
+		os.WriteFile(filepath.Join(site, "console", "x.json"), []byte(reading), 0o600)
+		var out []model.LimitSnapshot
+		for _, r := range Collect(&sources.Env{Home: home, HashID: hash, ClaudeSite: site, Machine: "Studio PC"}) {
+			if r.Window == "credit" && r.Scope == CreditLeft {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	lapses := now.Add(9 * 24 * time.Hour)
+	seen := now.Add(-9 * time.Minute)
+	credits = left(fmt.Sprintf(`{"state":"ok","remaining":12345,"granted":20000,"currency":"USD","expiresAt":%q,"observedAt":%q}`,
+		lapses.Format(time.RFC3339), seen.Format(time.RFC3339)))
 	if len(credits) != 1 {
-		t.Fatalf("more left than granted: %+v", credits)
+		t.Fatalf("left rows: %+v", credits)
+	}
+	l := credits[0]
+	if l.Remaining == nil || *l.Remaining != 12345 || l.Total == nil || *l.Total != 20000 || l.Currency != "USD" || l.ResetsAt == nil ||
+		!l.ResetsAt.Equal(lapses) || !l.ObservedAt.Equal(seen) || l.Acct != "a_"+consoleAcct || l.Org != "a_org|"+claudeOrg ||
+		l.Label != "Other@Example.com" || l.ID != orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, l.Acct, l.Org, "credit", CreditLeft) {
+		t.Fatalf("left row: %+v", l)
+	}
+	// None granted yet (between grants): none left of the month's amount.
+	credits = left(fmt.Sprintf(`{"state":"ok","remaining":0,"granted":0,"observedAt":%q}`, seen.Format(time.RFC3339)))
+	if len(credits) != 1 || *credits[0].Remaining != 0 || *credits[0].Total != 20000 {
+		t.Fatalf("none granted: %+v", credits)
+	}
+	// An answer that makes no sense, or one too old, sends no row.
+	for _, c := range []string{
+		fmt.Sprintf(`{"state":"ok","remaining":300,"granted":200,"observedAt":%q}`, seen.Format(time.RFC3339)),
+		fmt.Sprintf(`{"state":"ok","remaining":1,"granted":2,"observedAt":%q}`, now.Add(-30*24*time.Hour).Format(time.RFC3339)),
+		fmt.Sprintf(`{"state":"signed-out","remaining":1,"granted":2,"observedAt":%q}`, seen.Format(time.RFC3339)),
+	} {
+		if credits = left(c); len(credits) != 0 {
+			t.Fatalf("%s: %+v", c, credits)
+		}
 	}
 }
 

@@ -27,20 +27,20 @@ func TestWebAccountSays(t *testing.T) {
 		{WebAccount{State: WebSignedIn, Where: []string{WebHere}}, "signed in here", false},
 		{WebAccount{State: WebSignedIn, Where: []string{"MINI"}}, "signed in on MINI", false},
 		{WebAccount{State: WebSignedIn, Where: []string{WebHere, "MINI", "TOWER"}}, "signed in here and on MINI, TOWER", false},
-		// Anything but signed in is "sign in here", whatever is under way.
-		{WebAccount{State: WebNeeded}, "sign in here", true},
-		{WebAccount{State: WebSignedOut, Where: []string{"MINI"}}, "sign in here", true},
-		{WebAccount{State: WebSignedOut, Where: []string{WebHere}}, "sign in here", true},
-		{WebAccount{State: WebOpening}, "sign in here", true},
-		{WebAccount{State: WebOpening, Where: []string{"MINI"}}, "sign in here", true},
-		{WebAccount{State: WebReading, Where: []string{WebHere}}, "sign in here", true},
-		{WebAccount{State: WebTrouble, Where: []string{"MINI"}, Why: "blocked by claude.ai"}, "sign in here", true},
+		// Anything but signed in is "sign in", whatever is under way.
+		{WebAccount{State: WebNeeded}, "sign in", true},
+		{WebAccount{State: WebSignedOut, Where: []string{"MINI"}}, "sign in", true},
+		{WebAccount{State: WebSignedOut, Where: []string{WebHere}}, "sign in", true},
+		{WebAccount{State: WebOpening}, "sign in", true},
+		{WebAccount{State: WebOpening, Where: []string{"MINI"}}, "sign in", true},
+		{WebAccount{State: WebReading, Where: []string{WebHere}}, "sign in", true},
+		{WebAccount{State: WebTrouble, Where: []string{"MINI"}, Why: "blocked by claude.ai"}, "sign in", true},
 		// Many machines never widen the row past the sheet.
 		{WebAccount{State: WebSignedIn, Where: []string{"ONE-LONG-MACHINE", "TWO-LONG-MACHINE", "THREE"}}, "signed in on ONE-LONG-MACHINE, TWO-LON…", false},
 		// What is left of its API credit waits for a Console sign-in: where to do it.
-		{WebAccount{State: WebSignedIn, Where: []string{WebHere, "MINI"}, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in to the Console here", false},
-		{WebAccount{State: WebSignedIn, Where: []string{"MINI"}, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in to the Console on MINI", false},
-		{WebAccount{State: WebNeeded, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in here", true},
+		{WebAccount{State: WebSignedIn, Where: []string{WebHere, "MINI"}, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in", false},
+		{WebAccount{State: WebSignedIn, Where: []string{"MINI"}, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in", false},
+		{WebAccount{State: WebNeeded, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in", true},
 	}
 	for _, c := range cases {
 		if got := c.a.Says(); got != c.want || c.a.CanSignIn() != c.can {
@@ -77,7 +77,7 @@ func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 		"Claude ▼   8 h ago   +787K  │   24h 194M   30d 13.5B   [click: claude-accounts]",
 		"  a@example.com   signed in here   [action: claude-sign-in-0]",
 		"  b@example.com   signed in on MINI",
-		"  c@example.com   sign in here   [action: claude-sign-in-2]",
+		"  c@example.com   sign in   [action: claude-sign-in-2]",
 		"OpenAI     9 h ago      +5  │   24h    5   30d     5",
 	}, "\n")
 	if !strings.Contains(text, want) {
@@ -93,7 +93,7 @@ func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 		t.Fatalf("spans: %q %q", string(r[rows[i].Age:rows[i].AgeEnd]), string(r[rows[i].Hi:rows[i].HiEnd]))
 	}
 	acct := rows[i+3]
-	if acct.Row != RowAccount || acct.Tone != ToneWarn || acct.Cells != [5]string{"c@example.com", "sign in here"} || !acct.Hoverable() {
+	if acct.Row != RowAccount || acct.Tone != ToneWarn || acct.Cells != [5]string{"c@example.com", "sign in"} || !acct.Hoverable() {
 		t.Fatalf("an account that needs a sign-in: %+v", acct)
 	}
 	if ok := rows[i+1]; ok.Tone != ToneOK || !ok.Hoverable() {

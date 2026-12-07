@@ -75,6 +75,11 @@ type ClaudeReader struct {
 	// (SignInStatus). Kept after a reading, so a line the reading did not
 	// cover is told so.
 	For SignInLine `json:"for,omitzero"`
+	// ConsoleOnly: the profile was opened for the Console sign-in of an
+	// account another machine reads on claude.ai (ConsoleSignInFor). It is
+	// never signed in to claude.ai: its readings ask the Console alone, and
+	// it is not one of this machine's accounts.
+	ConsoleOnly bool `json:"consoleOnly,omitempty"`
 }
 
 // SignInLine is a dashboard line: the account and organisation as the fleet
@@ -167,7 +172,8 @@ func signInFor(browserDir, email string, line SignInLine, hashOf func(accountUUI
 	pick := -1
 	match := func(ok func(p ClaudeProfile) bool) {
 		for i, p := range profiles {
-			if pick < 0 && ok(p) {
+			// A window for a Console sign-in alone is never a claude.ai one.
+			if pick < 0 && !p.ConsoleOnly && ok(p) {
 				pick = i
 			}
 		}
@@ -250,6 +256,59 @@ func OpenClaudeUsage(browserDir, acct string, hashOf func(accountUUID string) st
 
 // ErrNoProfile: no profile here reads the account.
 var ErrNoProfile = errors.New("no profile here reads that account")
+
+// ConsoleSignInFor opens, for the Claude account on the dashboard line line
+// (hashOf hashes a profile's account as the fleet does) with email, a window
+// to sign in to the Console: the account's own window, on its usage page
+// with the Console's sign-in in front, where a profile here reads it; else
+// a window on the Console's sign-in page alone, in the profile opened for
+// that account's Console before, else in a new one (ConsoleOnly). Owner
+// direction 2026-12-07: a Console sign-in counts wherever it is made.
+func ConsoleSignInFor(browserDir, email string, line SignInLine, hashOf func(accountUUID string) string, now time.Time) (ClaudeProfile, error) {
+	if p, err := OpenClaudeUsage(browserDir, line.Acct, hashOf, now, true); !errors.Is(err, ErrNoProfile) {
+		return p, err
+	}
+	profiles := ClaudeProfiles(browserDir)
+	pick := -1
+	for i, p := range profiles {
+		if pick < 0 && p.ConsoleOnly && ((line.Acct != "" && p.For.Acct == line.Acct) || (email != "" && strings.EqualFold(p.Wanted, email))) {
+			pick = i
+		}
+	}
+	var p ClaudeProfile
+	if pick >= 0 {
+		p = profiles[pick]
+	} else {
+		taken := map[int]bool{}
+		for _, x := range profiles {
+			taken[x.Slot] = true
+		}
+		slot := 1
+		for taken[slot] {
+			slot++
+		}
+		if slot > 999 {
+			return ClaudeProfile{}, errors.New("too many Claude sign-ins")
+		}
+		p = ClaudeProfile{Slot: slot, Dir: claudeProfileDir(browserDir, slot)}
+		os.RemoveAll(p.Dir)
+	}
+	if err := ClaudeConsoleWindow(p.Dir); err != nil {
+		return ClaudeProfile{}, err
+	}
+	r := readReader(p.Dir)
+	r.ConsoleOnly = true
+	if email != "" {
+		r.Wanted = email
+	}
+	if line.Acct != "" {
+		r.For = line
+	}
+	r.SignInAt = now.UTC().Truncate(time.Second)
+	writeReader(p.Dir, r)
+	p.ClaudeReader, p.InUse = r, true
+	return p, nil
+}
 
 // OpenClaudeUsageSlot is OpenClaudeUsage for profile number slot (the
 // claude-web usage command).
@@ -359,6 +418,9 @@ func markReadings(outDir, account string, orgs []string, state string, at time.T
 // RefreshClaudeWeb reads one profile now: every organisation of its account
 // to a file in outDir, and the outcome to the profile's own record.
 func RefreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time) ([]ClaudeWebReading, error) {
+	if readReader(profile).ConsoleOnly {
+		return refreshClaudeWeb(ctx, profile, outDir, now, visitConsoleOnly, true)
+	}
 	return refreshClaudeWeb(ctx, profile, outDir, now, visitClaudeSite, true)
 }
 
@@ -388,6 +450,13 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 		r.State, r.Error = "error", err.Error()
 		writeReader(profile, r)
 		return nil, err
+	}
+	// What the profile's Console session said, whoever's account it is.
+	writeConsoleReadings(outDir, site.console)
+	if prev.ConsoleOnly {
+		r.State, r.Error, r.ReadAt, r.Console = ReaderOK, "", at, sessionState(site.console)
+		writeReader(profile, r)
+		return nil, nil
 	}
 	var out []ClaudeWebReading
 	var orgs []string
@@ -428,6 +497,11 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 	}
 	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at, For: prev.For,
 		UsageQuery: prev.UsageQuery, Console: consoleState(out)}
+	if s := sessionState(site.console); s != "" {
+		// The session's own answer, whoever's credit it holds: a profile
+		// signed in to the Console is asked again at its next reading.
+		r.Console = s
+	}
 	if site.query != "" {
 		r.UsageQuery = site.query
 	}

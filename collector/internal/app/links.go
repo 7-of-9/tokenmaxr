@@ -158,20 +158,17 @@ func parseLink(raw string) (kind, email string, line accountusage.SignInLine, er
 }
 
 // OpenLink handles a link the system handed over (`open-link`): a sign-in
-// link opens the sign-in window for that Claude account; a Console link the
-// window of the profile here that reads it, with a tab on the Console's
-// sign-in page, or, when no profile here reads it, the sign-in window. The
-// log never holds the email.
+// link opens the sign-in window for that Claude account; a Console link a
+// window to sign in to the Console for it (consoleSignIn): the account's own
+// where a profile here reads it, else one for the Console alone. The log
+// never holds the email.
 func (a *App) OpenLink(raw string) error {
 	kind, email, line, err := parseLink(raw)
 	if err != nil {
 		return err
 	}
-	if kind == consoleLink && line.Acct != "" {
-		err := a.openClaudeUsage(line.Acct, true, "a dashboard link")
-		if !errors.Is(err, accountusage.ErrNoProfile) {
-			return err
-		}
+	if kind == consoleLink {
+		return a.consoleSignIn(email, line, "a dashboard link")
 	}
 	return a.signInClaude(email, line, "a dashboard link")
 }

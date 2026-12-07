@@ -124,24 +124,36 @@ func visitOpenWindow(ctx context.Context, profile string) (*claudeSite, error) {
 	if err != nil {
 		return nil, err
 	}
-	target := ""
-	for _, t := range tabs {
+	prev := readReader(profile)
+	if prev.ConsoleOnly {
+		// A window for the Console alone: read once a tab is past its
+		// sign-in pages.
+		s, found := consoleInTab(ctx, tabs, time.Now())
+		switch {
+		case !found:
+			return nil, ErrWebNotYet
+		case s == nil:
+			return nil, errors.New("the Console did not answer")
+		}
+		return &claudeSite{console: s}, nil
+	}
+	var target *windowTab
+	for i, t := range tabs {
 		if t.Type == "page" && t.WS != "" && signedInPage(t.URL, base) && !browserCheck(t) {
-			target = t.WS
+			target = &tabs[i]
 			break
 		}
 	}
-	if target == "" {
+	if target == nil {
 		return nil, ErrWebNotYet
 	}
-	ws, err := wsDial(ctx, target)
+	conn, fresh, err := answeringTab(ctx, profile, *target)
 	if err != nil {
 		return nil, err
 	}
-	defer ws.close()
-	prev := readReader(profile)
+	defer conn.ws.close()
 	var site *claudeSite
-	if !prev.SignInAt.After(prev.AttemptAt) {
+	if !fresh && !prev.SignInAt.After(prev.AttemptAt) {
 		// Read before, and the window left open: read again where the tab
 		// is, by the page's own requests, without moving it (owner report
 		// 2026-12-05: a window left open was read once and its figures went
@@ -151,12 +163,12 @@ func visitOpenWindow(ctx context.Context, profile string) (*claudeSite, error) {
 		if query == "" {
 			query = claudeUsageQuery
 		}
-		site, err = readAccountPages(ctx, &cdpConn{ws: ws}, nil, query)
+		site, err = readAccountPages(ctx, conn, nil, query)
 		if site != nil {
 			site.query = query
 		}
 	} else {
-		site, err = readUsagePage(ctx, &cdpConn{ws: ws}, base, false)
+		site, err = readUsagePage(ctx, conn, base, false)
 		if errors.Is(err, ErrWebSignedOut) {
 			// Sent back to the sign-in: not done after all.
 			return nil, ErrWebNotYet
@@ -166,6 +178,102 @@ func visitOpenWindow(ctx context.Context, profile string) (*claudeSite, error) {
 		consoleWindow(ctx, profile, tabs, site, prev.Console == ConsoleOK, time.Now())
 	}
 	return site, err
+}
+
+// tabAnswerWithin is how long a tab of an open window has to answer before
+// it is taken to have stopped answering.
+const tabAnswerWithin = 8 * time.Second
+
+// answeringTab attaches to tab t of the window open on profile. A tab that
+// does not answer is replaced: a blank tab opens behind the others (so the
+// window never closes with its last tab), the stuck one is closed, and the
+// new one is read as just after a sign-in (fresh: the reading takes it to
+// the usage page). Owner report 2026-12-07: a window left open for a day had
+// its claude.ai tab stop answering, idle, with no dialog up; nothing was read
+// for 20 hours, and the Console's figure, read after it, never could be.
+func answeringTab(ctx context.Context, profile string, t windowTab) (*cdpConn, bool, error) {
+	ws, err := wsDial(ctx, t.WS)
+	if err != nil {
+		return nil, false, err
+	}
+	conn := &cdpConn{ws: ws}
+	probe, cancel := context.WithTimeout(ctx, tabAnswerWithin)
+	_, err = conn.call(probe, "Runtime.evaluate", map[string]any{"expression": "1", "returnByValue": true})
+	cancel()
+	if err == nil {
+		return conn, false, nil
+	}
+	ws.close()
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	_, pageWS, err := openTab(ctx, profile, "about:blank")
+	if err != nil {
+		return nil, false, errors.New("its claude.ai tab stopped answering and no new one opened: " + err.Error())
+	}
+	closeTab(profile, t.ID)
+	if ws, err = wsDial(ctx, pageWS); err != nil {
+		return nil, false, err
+	}
+	return &cdpConn{ws: ws}, true, nil
+}
+
+// openTab opens address in a new tab behind the others in the window open on
+// profile, and gives the tab's id and its own debugging address, as the
+// browser lists it.
+func openTab(ctx context.Context, profile, address string) (string, string, error) {
+	browser, err := browserTarget(ctx, profile)
+	if err != nil {
+		return "", "", err
+	}
+	ws, err := wsDial(ctx, browser)
+	if err != nil {
+		return "", "", err
+	}
+	raw, err := (&cdpConn{ws: ws}).call(ctx, "Target.createTarget", map[string]any{"url": address, "background": true})
+	ws.close()
+	if err != nil {
+		return "", "", err
+	}
+	var made struct {
+		TargetID string `json:"targetId"`
+	}
+	if json.Unmarshal(raw, &made) != nil || made.TargetID == "" {
+		return "", "", errors.New("the window opened no tab")
+	}
+	wait, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	for {
+		if tabs, err := openWindowTabs(wait, profile); err == nil {
+			for _, t := range tabs {
+				if t.ID == made.TargetID && t.WS != "" {
+					return made.TargetID, t.WS, nil
+				}
+			}
+		}
+		select {
+		case <-wait.Done():
+			closeTab(profile, made.TargetID)
+			return "", "", errors.New("the window's new tab gave no address")
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
+// closeTab closes tab id of the window open on profile, if it can.
+func closeTab(profile, id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	browser, err := browserTarget(ctx, profile)
+	if err != nil {
+		return
+	}
+	ws, err := wsDial(ctx, browser)
+	if err != nil {
+		return
+	}
+	defer ws.close()
+	(&cdpConn{ws: ws}).call(ctx, "Target.closeTarget", map[string]string{"targetId": id})
 }
 
 // WindowDue reports whether profile p, open in a window, should be read in
@@ -180,11 +288,10 @@ func (p ClaudeProfile) WindowDue(now time.Time) bool {
 	if p.AttemptAt.IsZero() || p.SignInAt.After(p.AttemptAt) {
 		return true
 	}
-	// Not signed in to the Console at the last reading, and, in the half hour
-	// after the window was opened, a tab is on the Console past its sign-in
-	// pages: the owner may just have signed in there (claude_console.go), so
-	// it is read again soon, not in an hour.
-	if p.Console == ConsoleSignedOut && now.Sub(p.SignInAt) < consoleWatch && now.Sub(p.AttemptAt) >= consoleRecheck && consoleSignedInNow(p.Dir) {
+	// Not signed in to the Console at the last reading, and a tab is on the
+	// Console past its sign-in pages: the owner may just have signed in there
+	// (claude_console.go), so it is read again soon, not in an hour.
+	if p.Console == ConsoleSignedOut && now.Sub(p.AttemptAt) >= consoleRecheckAfter(now.Sub(p.SignInAt)) && consoleSignedInNow(p.Dir) {
 		return true
 	}
 	wait := ClaudeWebEvery

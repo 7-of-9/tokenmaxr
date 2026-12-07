@@ -121,11 +121,9 @@
 }
 
 @media (max-width: 640px) {
-  /* One row on a phone: back, breadcrumb and the sign-in control side by side, never wrapping (owner direction
-     2026-11-27). The owner's page links get a second row only when signed in. */
-  .tokens-shell:has(.tokens-header--auth .tokens-private-pages) {
-    --header-height: 100px;
-  }
+  /* One row on a phone: back, breadcrumb, the page links and the sign-in control side by side, never wrapping (owner
+     direction 2026-11-27). The page links used to take a second row, for the owner only; now that every visitor has
+     the Prompts link that row left a stray "/" under the trail (owner report 6-Dec-2026), so they sit on the one row. */
 
   .tokens-shell .tokens-header--auth {
     display: grid;
@@ -135,10 +133,6 @@
     align-items: center;
     gap: 2px 8px;
     padding: 6px 12px;
-  }
-
-  .tokens-shell .tokens-header--auth:has(.tokens-private-pages) {
-    grid-template-rows: 44px 44px;
   }
 
   .tokens-header--auth .tokens-auth {
@@ -160,29 +154,21 @@
   }
 
   .tokens-header--auth .gallery-title {
-    display: grid;
+    display: flex;
     grid-column: 2;
-    grid-row: 1 / -1;
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: 44px;
+    grid-row: 1;
     align-items: center;
-    gap: 2px 6px;
+    gap: 4px;
     min-width: 0;
     max-width: none;
   }
 
-  .tokens-header--auth:has(.tokens-private-pages) .gallery-title {
-    grid-template-rows: 44px 44px;
-  }
-
   .tokens-header--auth .gallery-d0m1 {
-    grid-column: 1;
-    grid-row: 1;
+    flex: none;
   }
 
   .tokens-header--auth .gallery-path-display {
-    grid-column: 2;
-    grid-row: 1;
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -190,10 +176,8 @@
   }
 
   .tokens-header--auth .tokens-private-pages {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    justify-self: start;
-    gap: 0.4rem;
+    flex: none;
+    gap: 0.3rem;
     margin: 0;
     padding: 0;
     border: 0;

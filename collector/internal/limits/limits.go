@@ -904,34 +904,12 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 			if c.NextGrantAt != nil && c.NextGrantAt.After(now) {
 				x.ResetsAt = c.NextGrantAt
 			}
-			left := r.Console
-			if left != nil && left.State == accountusage.ConsoleSignedOut {
+			if left := r.Console; left != nil && left.State == accountusage.ConsoleSignedOut {
 				x.Status = CreditConsoleSignedOut
 			}
 			rows = append(rows, x)
-			if left != nil && left.State == accountusage.ConsoleOK && left.Remaining >= 0 && left.Remaining <= maxCreditMinor &&
-				left.Granted >= left.Remaining && left.Granted <= maxCreditMinor && !left.ObservedAt.IsZero() && !left.ObservedAt.After(now.Add(2*time.Minute)) {
-				// What the Console says is left: the plan's grants that have
-				// not expired, together; none left of none granted is the
-				// month's amount spent.
-				remaining, granted := left.Remaining, left.Granted
-				if granted == 0 {
-					granted = c.Monthly
-				}
-				y := row(CreditLeft)
-				y.ID = orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, acct, org, "credit", CreditLeft)
-				y.Window, y.Remaining, y.Total, y.Currency, y.ObservedAt = "credit", &remaining, &granted, c.Currency, left.ObservedAt
-				if left.Currency != "" {
-					y.Currency = left.Currency
-				}
-				switch {
-				case left.ExpiresAt != nil && left.ExpiresAt.After(now) && left.ExpiresAt.Sub(now) < maxResetExpiry:
-					y.ResetsAt = left.ExpiresAt
-				case x.ResetsAt != nil:
-					y.ResetsAt = x.ResetsAt
-				}
-				rows = append(rows, y)
-			}
+			// What is left comes from the Console sessions' own readings
+			// (claudeConsoleLeft), whichever profile's session said it.
 		}
 		for _, held := range r.Resets {
 			kind := sanitize(held.Kind)
@@ -947,7 +925,58 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 			rows = append(rows, x)
 		}
 	}
+	rows = append(rows, claudeConsoleLeft(env, login, now)...)
 	return append(rows, signInRows(env, read, machine, now)...)
+}
+
+// claudeConsoleLeft are the "credit" rows of scope CreditLeft: what a
+// Console session on this machine said is left of the API credit each
+// claude.ai organisation's plan grants (accountusage.ReadClaudeConsole), the
+// plan's grants that have not expired, together, lapsing when the first with
+// something left expires. A session in any profile counts (owner direction
+// 2026-12-07: "It just needs to be signed in somewhere"): the Console's
+// account is the claude.ai account, so the row has the id and line a reading
+// of the account's own profile would give it.
+func claudeConsoleLeft(env *sources.Env, login *claudeLogin, now time.Time) []model.LimitSnapshot {
+	var out []model.LimitSnapshot
+	for _, r := range accountusage.ReadClaudeConsole(env.ClaudeSite) {
+		left := r.Credit
+		if left.ObservedAt.After(now.Add(2*time.Minute)) || now.Sub(left.ObservedAt) > claudeSiteKeep ||
+			left.Remaining < 0 || left.Remaining > maxCreditMinor || left.Granted < left.Remaining || left.Granted > maxCreditMinor {
+			continue
+		}
+		acct := env.HashID(model.ProviderAnthropic, r.AccountUUID)
+		org := env.HashID(model.ProviderAnthropic, "org|"+r.OrgUUID)
+		if acct == "" || org == "" {
+			continue
+		}
+		// None left of none granted is the month's amount spent.
+		remaining, granted := left.Remaining, left.Granted
+		if granted == 0 {
+			granted = r.Monthly
+		}
+		if granted <= 0 || granted > maxCreditMinor {
+			continue
+		}
+		who, label := claudeLogin{acct: acct, org: org}, emailOf(r.Email)
+		if login != nil && login.acct == acct && login.org == org {
+			who, label = *login, ""
+		}
+		y := model.LimitSnapshot{
+			ID:       orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, acct, org, "credit", CreditLeft),
+			Provider: model.ProviderAnthropic, Source: model.SourceClaudeCode, Acct: acct, AcctQ: model.AcctRecorded,
+			Label: label, Plan: who.plan, Window: "credit", Scope: CreditLeft, Name: who.name, Org: org, OrgKind: who.orgKind,
+			Remaining: &remaining, Total: &granted, Currency: "USD", ObservedAt: left.ObservedAt,
+		}
+		if left.Currency != "" {
+			y.Currency = left.Currency
+		}
+		if left.ExpiresAt != nil && left.ExpiresAt.After(now) && left.ExpiresAt.Sub(now) < maxResetExpiry {
+			y.ResetsAt = left.ExpiresAt
+		}
+		out = append(out, y)
+	}
+	return out
 }
 
 // signInRows are the reader rows of sign-ins started from the dashboard

@@ -52,7 +52,8 @@ const browserCheckTitle = "Just a moment"
 // account as the fleet does). ReaderRemoved says p reads the account but
 // not the line's organisation.
 func (p ClaudeProfile) SignInStatus(hashOf func(accountUUID string) string, now time.Time) (status string, at time.Time, ok bool) {
-	if !p.For.Complete() || hashOf == nil {
+	// A window for a Console sign-in alone says nothing of claude.ai's.
+	if !p.For.Complete() || hashOf == nil || p.ConsoleOnly {
 		return "", time.Time{}, false
 	}
 	at = p.SignInAt

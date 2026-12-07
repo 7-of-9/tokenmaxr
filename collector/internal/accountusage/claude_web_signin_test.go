@@ -323,3 +323,44 @@ func TestSignInStatus(t *testing.T) {
 		}
 	}
 }
+
+// A Console sign-in opens the account's own window where a profile here
+// reads it, else a window for the Console alone, the same one each time,
+// which a claude.ai sign-in never takes (owner direction 2026-12-07).
+func TestConsoleSignInFor(t *testing.T) {
+	fakeBrowser(t)
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	hashOf := func(uuid string) string { return "a_" + uuid }
+
+	// #1 reads a@ (account "u1"): its own window.
+	one, err := SignInFor(dir, "a@example.com", SignInLine{}, hashOf, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReader(one.Dir, ClaudeReader{AccountUUID: "u1", Email: "a@example.com", State: ReaderOK, AttemptAt: now, ReadAt: now})
+	if p, err := ConsoleSignInFor(dir, "a@example.com", SignInLine{Acct: "a_u1"}, hashOf, now); err != nil || p.Slot != 1 || p.ConsoleOnly {
+		t.Fatalf("read here: %+v, %v", p, err)
+	}
+
+	// b@ is read on another machine: a window for the Console alone, #2.
+	line := SignInLine{Acct: "a_u2", Org: "o_2", Kind: "personal"}
+	p, err := ConsoleSignInFor(dir, "b@example.com", line, hashOf, now)
+	if err != nil || p.Slot != 2 || !p.ConsoleOnly || p.Wanted != "b@example.com" || p.For != line || !p.SignInAt.Equal(now) {
+		t.Fatalf("read elsewhere: %+v, %v", p, err)
+	}
+	if p, _ = ConsoleSignInFor(dir, "b@example.com", line, hashOf, now); p.Slot != 2 {
+		t.Fatalf("again: #%d", p.Slot)
+	}
+	// It says nothing of claude.ai's sign-in for the line.
+	if two, _ := ClaudeProfileFor(dir, 2); func() bool { _, _, ok := two.SignInStatus(hashOf, now); return ok }() {
+		t.Fatal("a Console window spoke for the line's claude.ai sign-in")
+	}
+	// A claude.ai sign-in, even for b@, never takes it.
+	if q, _ := SignInFor(dir, "b@example.com", SignInLine{}, hashOf, now); q.Slot == 2 {
+		t.Fatal("a claude.ai sign-in took the Console's window")
+	}
+	if q, _ := SignInFor(dir, "c@example.com", SignInLine{}, hashOf, now); q.Slot == 2 {
+		t.Fatal("a claude.ai sign-in took the Console's window")
+	}
+}

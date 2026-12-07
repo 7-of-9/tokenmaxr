@@ -98,6 +98,10 @@ func SummaryOf(lines []dash.Account, now time.Time) AccountSummary {
 			s.ConsoleSignIn = c.ConsoleSignedOut
 			if c.Monthly {
 				s.API.Text += "/mo"
+			} else {
+				// What the Console says is left (owner direction 2026-12-06:
+				// "I want to know how much is left"), as the web page says it.
+				s.API.Text += " left"
 			}
 			switch {
 			case c.Remaining == 0:

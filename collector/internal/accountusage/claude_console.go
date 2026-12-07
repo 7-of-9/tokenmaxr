@@ -7,13 +7,18 @@ package accountusage
 // organisation receives it. What is left is the Console's (platform.claude.com,
 // Billing > Promotional credits), and the Console answers only a session
 // signed in to the Console itself: claude.ai's session gets "Permission
-// denied" for the same request. So each collector profile is signed in to
-// the Console once, by the owner, in its own window (the account's window
-// opens a Console sign-in tab beside the usage page while it is not), and
-// every reading then asks the Console for the organisation's credits, the
-// request its billing page makes, from a plain page of the Console's own
-// address (robots.txt), so the request carries the Console's session and no
-// Console app loads. Nothing is read from a page before the sign-in is done.
+// denied" for the same request. So the owner signs in to the Console once
+// for each account, in a collector window on any machine (owner direction
+// 2026-12-07: "It just needs to be signed in somewhere"): the account's own
+// window where this machine reads it, else a window opened for the Console
+// alone (ClaudeReader.ConsoleOnly). Every reading of a profile signed in to
+// the Console then asks it, from a plain page of the Console's own address
+// (robots.txt, so the requests carry the Console's session and no Console
+// app loads), whose session it is and, for each of its organisations, the
+// claude.ai organisation whose plan grants it credit and what is left: the
+// requests its billing page makes. The Console's account is the claude.ai
+// account, so what is left goes on that account's line whichever machine
+// read it. Nothing is read from a page before the sign-in is done.
 
 import (
 	"context"
@@ -21,6 +26,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -150,62 +157,241 @@ func currencyCode(s string) bool {
 	return true
 }
 
-// consoleFetch is the page script that asks the Console for organisation
-// org's credits: the answer's status, a newline, then its body; "" when the
-// request failed.
-func consoleFetch(org string) string {
-	b, _ := json.Marshal("/api/organizations/" + org + "/prepaid/credits")
-	return `fetch(` + string(b) + `, {credentials: 'include', headers: {accept: 'application/json'}}).then(async r => r.status + '\n' + await r.text()).catch(() => '')`
+// consoleSessionScript asks the Console, as its own pages do, whose session
+// it is, its organisations, and for each the claude.ai organisation whose
+// plan grants it credit (the billing page's link request) and its credits:
+// each answer as [status, body]. The Console answers in the session's own
+// name, and its account is the claude.ai account (the same id, checked
+// 2026-12-07), so a Console sign-in made in any profile on any machine says
+// whose credit it is (owner direction 2026-12-07: "It just needs to be
+// signed in somewhere, right?").
+const consoleSessionScript = `(async () => {
+  const get = async (p) => { try { const r = await fetch(p, {credentials: 'include', headers: {accept: 'application/json'}}); return [r.status, await r.text()]; } catch (e) { return [0, '']; } };
+  const out = {account: await get('/api/account'), orgs: []};
+  if (out.account[0] !== 200) return JSON.stringify(out);
+  let ids = [];
+  try { ids = JSON.parse((await get('/api/organizations'))[1]).map((o) => o && o.uuid).filter((u) => typeof u === 'string' && /^[0-9a-f-]{36}$/.test(u)); } catch (e) {}
+  for (const id of ids.slice(0, 10)) {
+    const link = await get('/api/quirky-lollipop/organizations/' + id + '/link-state?include_linkable_plans=true');
+    if (link[0] !== 200) continue;
+    out.orgs.push({id, link: link[1], credits: await get('/api/organizations/' + id + '/prepaid/credits')});
+  }
+  return JSON.stringify(out);
+})()`
+
+// consoleSession is a Console session's answer: signed out, or whose
+// session it is and, for each of its organisations that a Claude plan grants
+// credit to, what is left.
+type consoleSession struct {
+	SignedOut bool
+	At        time.Time
+	Account   string
+	Email     string
+	Orgs      []consoleOrgReading
 }
 
-// consoleAnswer reads consoleFetch's value.
-func consoleAnswer(value string, now time.Time) *ClaudeConsoleCredit {
-	head, body, ok := strings.Cut(value, "\n")
+type consoleOrgReading struct {
+	ConsoleOrg, ClaudeOrg string
+	// Monthly is the plan's monthly credit in cents, as the link says.
+	Monthly int64
+	Credit  ClaudeConsoleCredit
+}
+
+// consoleAnswerOf reads one [status, body] answer of consoleSessionScript.
+func consoleAnswerOf(raw []json.RawMessage) (int, string, bool) {
+	if len(raw) != 2 {
+		return 0, "", false
+	}
+	var status int
+	var body string
+	if json.Unmarshal(raw[0], &status) != nil || json.Unmarshal(raw[1], &body) != nil {
+		return 0, "", false
+	}
+	return status, body, true
+}
+
+// consoleSessionOf reads consoleSessionScript's value at now; nil when it is
+// not understood.
+func consoleSessionOf(value string, now time.Time) *consoleSession {
+	var v struct {
+		Account []json.RawMessage `json:"account"`
+		Orgs    []struct {
+			ID      string            `json:"id"`
+			Link    string            `json:"link"`
+			Credits []json.RawMessage `json:"credits"`
+		} `json:"orgs"`
+	}
+	if json.Unmarshal([]byte(value), &v) != nil {
+		return nil
+	}
+	status, body, ok := consoleAnswerOf(v.Account)
 	if !ok {
 		return nil
 	}
-	status, err := strconv.Atoi(head)
+	at := now.UTC().Truncate(time.Second)
+	if c := ClaudeConsoleCreditOf(status, []byte(body), now); c != nil && c.State == ConsoleSignedOut {
+		return &consoleSession{SignedOut: true, At: at}
+	}
+	var acct struct {
+		UUID  string `json:"uuid"`
+		Email string `json:"email_address"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &acct) != nil || !uuidRE.MatchString(acct.UUID) {
+		return nil
+	}
+	s := &consoleSession{At: at, Account: acct.UUID, Email: acct.Email}
+	for _, o := range v.Orgs {
+		var link struct {
+			Status string `json:"status"`
+			Link   *struct {
+				Organization *struct {
+					ID string `json:"id"`
+				} `json:"organization"`
+			} `json:"link"`
+			Monthly *int64 `json:"monthly_credit_usd_cents"`
+		}
+		if !uuidRE.MatchString(o.ID) || json.Unmarshal([]byte(o.Link), &link) != nil || link.Status != "linked" ||
+			link.Link == nil || link.Link.Organization == nil || !uuidRE.MatchString(link.Link.Organization.ID) {
+			continue
+		}
+		status, body, ok := consoleAnswerOf(o.Credits)
+		if !ok {
+			continue
+		}
+		c := ClaudeConsoleCreditOf(status, []byte(body), now)
+		if c == nil || c.State != ConsoleOK {
+			continue
+		}
+		r := consoleOrgReading{ConsoleOrg: o.ID, ClaudeOrg: link.Link.Organization.ID, Credit: *c}
+		if link.Monthly != nil && *link.Monthly > 0 && *link.Monthly <= maxConsoleMinor {
+			r.Monthly = *link.Monthly
+		}
+		s.Orgs = append(s.Orgs, r)
+	}
+	return s
+}
+
+// readConsoleSession asks the Console, in the page evaluate runs in (one on
+// the Console's address), for its session's answer; nil when it gave none.
+func readConsoleSession(evaluate func(string) (string, error), now time.Time) *consoleSession {
+	value, err := evaluate(consoleSessionScript)
 	if err != nil {
 		return nil
 	}
-	return ClaudeConsoleCreditOf(status, []byte(body), now)
+	return consoleSessionOf(value, now)
 }
 
-// consoleOrgs are the Console organisations site's organisations are linked
-// to, each once, in order.
-func consoleOrgs(site *claudeSite) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, p := range site.pages {
-		if c := consoleOrgOf(p.credit); c != "" && !seen[c] {
-			seen[c] = true
-			out = append(out, c)
-		}
+// applySession keeps s on site and puts, on each of site's organisations
+// whose credit goes to a Console organisation, what s says of it: signed
+// out, or what is left (a session of another account leaves it unknown).
+func applySession(site *claudeSite, s *consoleSession) {
+	if s == nil {
+		return
 	}
-	return out
-}
-
-// readConsole asks, in the page evaluate runs in (one on the Console's
-// address), for the credits of each Console organisation site's
-// organisations are linked to, and puts each answer on those organisations.
-// A request that fails leaves the organisation without one (the last
-// reading's stands).
-func readConsole(evaluate func(string) (string, error), site *claudeSite, now time.Time) {
-	for _, org := range consoleOrgs(site) {
-		value, err := evaluate(consoleFetch(org))
-		if err != nil {
-			return
-		}
-		c := consoleAnswer(value, now)
-		if c == nil {
+	site.console = s
+	for i := range site.pages {
+		c := consoleOrgOf(site.pages[i].credit)
+		if c == "" {
 			continue
 		}
-		for i := range site.pages {
-			if consoleOrgOf(site.pages[i].credit) == org {
-				site.pages[i].console = c
+		if s.SignedOut {
+			site.pages[i].console = &ClaudeConsoleCredit{State: ConsoleSignedOut, ObservedAt: s.At}
+			continue
+		}
+		for _, o := range s.Orgs {
+			if o.ConsoleOrg == c {
+				credit := o.Credit
+				site.pages[i].console = &credit
 			}
 		}
 	}
+}
+
+// sessionState is how the Console stands for a profile by its session's
+// answer s: ConsoleSignedOut, ConsoleOK, or "" when it was not asked.
+func sessionState(s *consoleSession) string {
+	switch {
+	case s == nil:
+		return ""
+	case s.SignedOut:
+		return ConsoleSignedOut
+	}
+	return ConsoleOK
+}
+
+// consoleLinked reports whether any of site's organisations has its plan's
+// credit go to a Console organisation.
+func consoleLinked(site *claudeSite) bool {
+	for _, p := range site.pages {
+		if consoleOrgOf(p.credit) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// consoleDir is the folder, in the readings' folder, of what Console
+// sessions said is left of each plan's API credit: one file per claude.ai
+// organisation, whichever profile's session said it.
+const consoleDir = "console"
+
+// ClaudeConsoleReading is what a Console session said is left of the API
+// credit a claude.ai organisation's plan grants.
+type ClaudeConsoleReading struct {
+	Schema      int    `json:"schema"`
+	AccountUUID string `json:"accountUuid"`
+	Email       string `json:"email,omitempty"`
+	// OrgUUID is the claude.ai organisation, ConsoleOrg the Console's.
+	OrgUUID    string `json:"organizationUuid"`
+	ConsoleOrg string `json:"consoleOrganizationUuid"`
+	// Monthly is the plan's monthly credit in cents (0 when not known).
+	Monthly int64               `json:"monthly,omitempty"`
+	Credit  ClaudeConsoleCredit `json:"credit"`
+}
+
+// writeConsoleReadings keeps, in outDir, what session s said of each
+// organisation.
+func writeConsoleReadings(outDir string, s *consoleSession) {
+	if s == nil || s.SignedOut || outDir == "" || len(s.Orgs) == 0 {
+		return
+	}
+	dir := filepath.Join(outDir, consoleDir)
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	for _, o := range s.Orgs {
+		r := ClaudeConsoleReading{Schema: 1, AccountUUID: s.Account, Email: s.Email, OrgUUID: o.ClaudeOrg, ConsoleOrg: o.ConsoleOrg,
+			Monthly: o.Monthly, Credit: o.Credit}
+		if b, err := json.Marshal(r); err == nil {
+			writeAtomic(claudeWebFile(dir, "console", o.ClaudeOrg), append(b, '\n'))
+		}
+	}
+}
+
+// ReadClaudeConsole returns what Console sessions said, as kept in outDir.
+func ReadClaudeConsole(outDir string) []ClaudeConsoleReading {
+	if outDir == "" {
+		return nil
+	}
+	files, _ := filepath.Glob(filepath.Join(outDir, consoleDir, "*.json"))
+	var out []ClaudeConsoleReading
+	for _, f := range files {
+		info, err := os.Stat(f)
+		if err != nil || info.Size() > 64<<10 {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		var r ClaudeConsoleReading
+		if json.Unmarshal(b, &r) != nil || r.Schema != 1 || !uuidRE.MatchString(r.AccountUUID) || !uuidRE.MatchString(r.OrgUUID) ||
+			r.Credit.State != ConsoleOK || r.Credit.ObservedAt.IsZero() {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // evaluator runs page scripts on conn and gives back their string value.
@@ -248,9 +434,11 @@ func onConsolePage(ctx context.Context, conn *cdpConn) bool {
 }
 
 // consoleHidden reads the Console in the hidden reading's own page, after
-// the usage page: it takes the page to the Console's address and asks there.
-func consoleHidden(ctx context.Context, conn *cdpConn, site *claudeSite, now time.Time) {
-	if len(consoleOrgs(site)) == 0 {
+// the usage page: it takes the page to the Console's address and asks there,
+// when one of site's organisations has its credit go to the Console or the
+// profile was signed in to the Console at its last reading (wanted).
+func consoleHidden(ctx context.Context, conn *cdpConn, site *claudeSite, wanted bool, now time.Time) {
+	if !wanted && !consoleLinked(site) {
 		return
 	}
 	if _, err := conn.call(ctx, "Page.navigate", map[string]string{"url": claudeConsolePage()}); err != nil {
@@ -259,7 +447,7 @@ func consoleHidden(ctx context.Context, conn *cdpConn, site *claudeSite, now tim
 	wait, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if onConsolePage(wait, conn) {
-		readConsole(evaluator(ctx, conn), site, now)
+		applySession(site, readConsoleSession(evaluator(ctx, conn), now))
 	}
 }
 
@@ -287,70 +475,20 @@ func consoleTab(t windowTab) bool {
 // is not asked (nothing would come of it), and its Console tab, while the
 // owner signs in, is left alone.
 func consoleWindow(ctx context.Context, profile string, tabs []windowTab, site *claudeSite, wasIn bool, now time.Time) {
-	if len(consoleOrgs(site)) == 0 {
-		return
-	}
-	for _, t := range tabs {
-		if !consoleTab(t) {
-			continue
-		}
-		ws, err := wsDial(ctx, t.WS)
-		if err != nil {
-			return
-		}
-		defer ws.close()
-		readConsole(evaluator(ctx, &cdpConn{ws: ws}), site, now)
+	if s, found := consoleInTab(ctx, tabs, now); found {
+		applySession(site, s)
 		return
 	}
 	if !wasIn {
 		return
 	}
-	browser, err := browserTarget(ctx, profile)
+	id, pageWS, err := openTab(ctx, profile, claudeConsolePage())
 	if err != nil {
 		return
 	}
-	ws, err := wsDial(ctx, browser)
-	if err != nil {
-		return
-	}
-	defer ws.close()
-	root := &cdpConn{ws: ws}
-	raw, err := root.call(ctx, "Target.createTarget", map[string]any{"url": claudeConsolePage(), "background": true})
-	if err != nil {
-		return
-	}
-	var made struct {
-		TargetID string `json:"targetId"`
-	}
-	if json.Unmarshal(raw, &made) != nil || made.TargetID == "" {
-		return
-	}
-	defer func() {
-		closing, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		root.call(closing, "Target.closeTarget", map[string]string{"targetId": made.TargetID})
-		cancel()
-	}()
+	defer closeTab(profile, id)
 	wait, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	// The new tab's own debugging address, as the browser lists it.
-	pageWS := ""
-	for pageWS == "" {
-		if tabs, err := openWindowTabs(wait, profile); err == nil {
-			for _, t := range tabs {
-				if t.ID == made.TargetID && t.WS != "" {
-					pageWS = t.WS
-				}
-			}
-		}
-		if pageWS != "" {
-			break
-		}
-		select {
-		case <-wait.Done():
-			return
-		case <-time.After(150 * time.Millisecond):
-		}
-	}
 	pws, err := wsDial(wait, pageWS)
 	if err != nil {
 		return
@@ -358,8 +496,26 @@ func consoleWindow(ctx context.Context, profile string, tabs []windowTab, site *
 	defer pws.close()
 	page := &cdpConn{ws: pws}
 	if onConsolePage(wait, page) {
-		readConsole(evaluator(ctx, page), site, now)
+		applySession(site, readConsoleSession(evaluator(ctx, page), now))
 	}
+}
+
+// consoleInTab reads the Console session in the first of tabs on the
+// Console's address past its sign-in pages: found when there is one, with
+// its answer (nil when it gave none).
+func consoleInTab(ctx context.Context, tabs []windowTab, now time.Time) (*consoleSession, bool) {
+	for _, t := range tabs {
+		if !consoleTab(t) {
+			continue
+		}
+		ws, err := wsDial(ctx, t.WS)
+		if err != nil {
+			return nil, true
+		}
+		defer ws.close()
+		return readConsoleSession(evaluator(ctx, &cdpConn{ws: ws}), now), true
+	}
+	return nil, false
 }
 
 // browserTarget is the debugging address of the browser itself (not one of
@@ -409,12 +565,25 @@ func consoleState(readings []ClaudeWebReading) string {
 // consoleRecheck is how soon a window is read again while its profile is not
 // signed in to the Console and a tab of it is on the Console past the
 // sign-in pages: the owner may just have signed in there. consoleWatch is
-// for how long after the window was opened: a tab left there that stays
-// signed out is not read every half minute for ever.
+// for how long after the window was opened; after it, consoleLaterRecheck,
+// so a tab left there that stays signed out is not read every half minute
+// for ever, and a sign-in done in a window left open for a day is still read
+// within minutes, not on the hourly turn (owner report 2026-12-07).
 const (
-	consoleRecheck = 30 * time.Second
-	consoleWatch   = 30 * time.Minute
+	consoleRecheck      = 30 * time.Second
+	consoleWatch        = 30 * time.Minute
+	consoleLaterRecheck = 5 * time.Minute
 )
+
+// consoleRecheckAfter is how soon after its last reading a window opened
+// open ago is read again while a tab of it may just have been signed in to
+// the Console.
+func consoleRecheckAfter(open time.Duration) time.Duration {
+	if open < consoleWatch {
+		return consoleRecheck
+	}
+	return consoleLaterRecheck
+}
 
 // consoleSignedInNow reports whether the window open on profile has a tab on
 // the Console past its sign-in pages (it asks the browser for its tabs'

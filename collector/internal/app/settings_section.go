@@ -146,17 +146,27 @@ func (d *Desktop) webAct(act tray.Action) bool {
 		return true
 	}
 	msg := ""
-	if acc.CanOpen() {
-		// Read here: the account's own window, on its usage page, with the
-		// Console's sign-in page in front while what is left of its API
-		// credit waits for one.
-		if err := d.a.openClaudeUsage(acc.Acct, acc.Summary.ConsoleSignIn, "the app's window"); err != nil {
+	switch {
+	case acc.State == tray.WebSignedIn && acc.Summary.ConsoleSignIn:
+		// What is left of its API credit waits for a Console sign-in: a
+		// window for it here, wherever the account is read (the account's
+		// own where it is read here).
+		if err := d.a.consoleSignIn(acc.Email, acc.Line, "the app's window"); err != nil {
+			msg = "The sign-in window did not open: " + err.Error()
+			d.a.Log.Printf("app: console sign-in: %v", err)
+		}
+	case acc.CanOpen():
+		// Read here: the account's own window, on its usage page.
+		if err := d.a.openClaudeUsage(acc.Acct, false, "the app's window"); err != nil {
 			msg = "The account's window did not open: " + err.Error()
 			d.a.Log.Printf("app: claude usage window: %v", err)
 		}
-	} else if err := d.a.signInClaude(acc.Email, acc.Line, "the app's window"); err != nil {
-		msg = "The sign-in window did not open: " + err.Error()
-		d.a.Log.Printf("app: claude sign-in: %v", err)
+	case !acc.CanSignIn():
+	default:
+		if err := d.a.signInClaude(acc.Email, acc.Line, "the app's window"); err != nil {
+			msg = "The sign-in window did not open: " + err.Error()
+			d.a.Log.Printf("app: claude sign-in: %v", err)
+		}
 	}
 	d.mu.Lock()
 	d.webErr = msg

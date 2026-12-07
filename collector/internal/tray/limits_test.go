@@ -23,10 +23,10 @@ func TestSummaryOf(t *testing.T) {
 		Credit:  &dash.Credit{Remaining: 8412, Currency: "USD"},
 		Readers: ok}
 	s := SummaryOf([]dash.Account{seat, personal}, now)
-	if s.Payer != (Chip{Text: "ACME", Tone: ChipTag}) || s.API != (Chip{Text: "API $84.12", Tone: ChipGood}) || s.Resets != (Chip{Text: "3 resets", Tone: ChipGood}) {
+	if s.Payer != (Chip{Text: "ACME", Tone: ChipTag}) || s.API != (Chip{Text: "API $84.12 left", Tone: ChipGood}) || s.Resets != (Chip{Text: "3 resets", Tone: ChipGood}) {
 		t.Errorf("summary %+v", s)
 	}
-	if got := s.figures(); got != "API $84.12 · 3 resets" {
+	if got := s.figures(); got != "API $84.12 left · 3 resets" {
 		t.Errorf("figures %q", got)
 	}
 	if got := s.tagged("one@example.com"); got != "[ACME] one@example.com" {
@@ -36,7 +36,7 @@ func TestSummaryOf(t *testing.T) {
 	// One reset that expires tomorrow is amber; spent credit is red.
 	seat.Resets[0].ExpiresAt = ptrT(now.Add(20 * time.Hour))
 	seat.Credit = &dash.Credit{Remaining: 0, Currency: "USD"}
-	if s := SummaryOf([]dash.Account{seat}, now); s.Resets != (Chip{Text: "1 reset", Tone: ChipWarn}) || s.API != (Chip{Text: "API $0", Tone: ChipBad}) {
+	if s := SummaryOf([]dash.Account{seat}, now); s.Resets != (Chip{Text: "1 reset", Tone: ChipWarn}) || s.API != (Chip{Text: "API $0 left", Tone: ChipBad}) {
 		t.Errorf("summary %+v", s)
 	}
 
@@ -53,7 +53,7 @@ func TestSummaryOf(t *testing.T) {
 	}
 	// What the Console says is left.
 	seat.Credit = &dash.Credit{Remaining: 12345, Currency: "USD", ExpiresAt: ptrT(now.Add(9 * 24 * time.Hour))}
-	if s := SummaryOf([]dash.Account{seat}, now); s.API != (Chip{Text: "API $123.45", Tone: ChipGood}) || s.ConsoleSignIn {
+	if s := SummaryOf([]dash.Account{seat}, now); s.API != (Chip{Text: "API $123.45 left", Tone: ChipGood}) || s.ConsoleSignIn {
 		t.Errorf("left %+v", s)
 	}
 
@@ -80,7 +80,7 @@ func TestAccountRows(t *testing.T) {
 	w := WebSection{Open: true,
 		Accounts: []WebAccount{
 			{Name: "one@example.com", State: WebSignedIn, Where: []string{WebHere},
-				Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}, API: Chip{Text: "API $84.12", Tone: ChipGood}, Resets: Chip{Text: "2 resets", Tone: ChipGood}}},
+				Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}, API: Chip{Text: "API $84.12 left", Tone: ChipGood}, Resets: Chip{Text: "2 resets", Tone: ChipGood}}},
 			{Name: "two@example.com", Summary: AccountSummary{Resets: Chip{Text: "no resets", Tone: ChipDim}}},
 		},
 		Others: []ProviderAccounts{{Provider: "openai", Name: "Codex", Accounts: []OtherAccount{{Name: "three@example.com", Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}}}}}},
@@ -99,15 +99,15 @@ func TestAccountRows(t *testing.T) {
 	}
 	want := []string{
 		"provider Claude fold=open claude-accounts",
-		"  [ACME] one@example.com   API $84.12 · 2 resets   signed in here",
-		"  two@example.com                      no resets   sign in here",
+		"  [ACME] one@example.com   API $84.12 left · 2 resets   signed in here",
+		"  two@example.com                           no resets   sign in",
 		"provider Codex fold=closed accounts-0",
 	}
 	if got := rows(); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	for _, l := range panel(v, w) {
-		if l.Row == RowAccount && l.Cells[0] == "one@example.com" && (l.Chips[ChipAPI].Text != "API $84.12" || l.Chips[ChipPayer].Text != "ACME") {
+		if l.Row == RowAccount && l.Cells[0] == "one@example.com" && (l.Chips[ChipAPI].Text != "API $84.12 left" || l.Chips[ChipPayer].Text != "ACME") {
 			t.Errorf("chips %+v", l.Chips)
 		}
 	}

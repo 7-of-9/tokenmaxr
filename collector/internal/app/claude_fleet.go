@@ -420,6 +420,9 @@ func (a *App) claudeWebAccounts(cfg *store.Config, sec store.Secrets, owners []f
 	hashOf := func(id string) string { return model.AccountHash(k, model.ProviderAnthropic, id) }
 	var profiles []webProfile
 	for _, p := range accountusage.ClaudeProfiles(paths.Browser(a.Home)) {
+		if p.ConsoleOnly {
+			continue // a window for a Console sign-in alone reads no account here
+		}
 		pending := p.SignInAt.After(p.AttemptAt)
 		wp := webProfile{Email: p.Email, Wanted: p.Wanted, State: p.State, Read: !p.ReadAt.IsZero(),
 			// A window opened since the last attempt (the hidden reading
@@ -489,6 +492,32 @@ func (a *App) openClaudeUsage(acct string, console bool, from string) error {
 	}
 	if a.Log != nil {
 		a.Log.Printf("claude-web: usage window #%d opened from %s", p.Slot, from)
+	}
+	return nil
+}
+
+// consoleSignIn opens a window here to sign in to the Console for a Claude
+// account (accountusage.ConsoleSignInFor): its own window where a profile
+// here reads it, else one on the Console's sign-in page alone. A Console
+// sign-in counts on whichever machine it is made (owner direction
+// 2026-12-07). The log never holds the email.
+func (a *App) consoleSignIn(email string, line accountusage.SignInLine, from string) error {
+	var hashOf func(string) string
+	if sec, err := store.LoadSecrets(a.Home); err == nil {
+		if k := sec.Key(); len(k) > 0 {
+			hashOf = func(uuid string) string { return model.AccountHash(k, model.ProviderAnthropic, uuid) }
+		}
+	}
+	p, err := accountusage.ConsoleSignInFor(paths.Browser(a.Home), email, line, hashOf, a.Now())
+	if err != nil {
+		return err
+	}
+	if a.Log != nil {
+		if p.ConsoleOnly {
+			a.Log.Printf("claude-web: Console sign-in window #%d opened from %s", p.Slot, from)
+		} else {
+			a.Log.Printf("claude-web: usage window #%d opened from %s, with the Console's sign-in", p.Slot, from)
+		}
 	}
 	return nil
 }

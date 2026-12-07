@@ -168,12 +168,32 @@
     white-space: nowrap;
 }
 
-.path-component:hover {
-  background: rgba(0, 255, 65, 0.1);
-  color: #00ff41;
-  text-shadow: 
-    0 0 10px #00ff41,
-    0 0 20px #00ff41;
+/* The same hover as the home page's menu links: the text turns green and glows, with no block behind it (owner
+   direction 6-Dec-2026). For hovering pointers only: on a touch screen a tap leaves :hover stuck on, which turned the
+   crumb green and kept it so. The box stops clipping while lit, so the glow is not cut off square. The crumb for the
+   page you are on never lights: it stays white and bold. */
+@media (hover: hover) {
+  .path-component:not([aria-current="page"]):hover {
+    overflow: visible;
+    color: #00ff41;
+    text-shadow:
+      0 0 10px rgba(0, 255, 65, 0.8),
+      0 0 20px rgba(0, 255, 65, 0.6),
+      0 0 30px rgba(0, 255, 65, 0.4);
+  }
+}
+
+/* On a touch screen the same light comes on under the finger and fades as it lifts: the tap's version of hover. */
+@media (hover: none) {
+  .path-component:not([aria-current="page"]):active {
+    overflow: visible;
+    color: #00ff41;
+    text-shadow:
+      0 0 10px rgba(0, 255, 65, 0.8),
+      0 0 20px rgba(0, 255, 65, 0.6),
+      0 0 30px rgba(0, 255, 65, 0.4);
+    transition: none;
+  }
 }
 
 .path-component.root {
@@ -184,6 +204,15 @@
   .path-component.last {
   font-weight: bold;
   flex-shrink: 1;
+}
+
+/* The page you are on, the last word of the trail, is bold on every page (owner direction 6-Dec-2026: it was bold on
+   the design case study only). The site has one weight of Courier Prime and switches synthetic bold off, so the last
+   crumb switches it back on; on the tokens pages it is a link without the "last" class, hence :last-child. */
+.path-component.last,
+.gallery-path-display > .path-component:last-child {
+  font-weight: bold;
+  font-synthesis: weight;
 }
 
 .path-separator {

@@ -1,8 +1,7 @@
 package accountusage
 
 import (
-	"errors"
-	"strings"
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -78,45 +77,106 @@ func TestConsoleOrgOf(t *testing.T) {
 	}
 }
 
-// A reading asks the Console once for each Console organisation and puts
-// the answer on every claude.ai organisation linked to it.
-func TestReadConsole(t *testing.T) {
+const (
+	testConsoleAccount = "0a0a0a0a-0000-4000-8000-00000000000a"
+	testClaudeOrg      = "0b0b0b0b-0000-4000-8000-00000000000b"
+	testOtherConsole   = "0d0d0d0d-0000-4000-8000-00000000000d"
+)
+
+// testSession is the Console session script's answer (as on 2026-12-07,
+// amounts changed): the session's account, one organisation linked to a
+// claude.ai plan, one that is not.
+func testSession(t *testing.T) string {
+	t.Helper()
+	pair := func(status int, body string) []any { return []any{status, body} }
+	b, err := json.Marshal(map[string]any{
+		"account": pair(200, `{"uuid":"`+testConsoleAccount+`","email_address":"owner@example.com","memberships":[]}`),
+		"orgs": []map[string]any{
+			{"id": testConsoleOrg, "link": `{"status":"linked","link":{"organization":{"id":"` + testClaudeOrg + `","name":"owner@example.com's Organization"},"linked_at":"2026-12-03T06:55:19Z"},"plan":"max_20x","monthly_credit_usd_cents":20000}`,
+				"credits": pair(200, testCreditsBody)},
+			{"id": testOtherConsole, "link": `{"status":"unlinked"}`, "credits": pair(200, testCreditsBody)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// A Console session says whose it is and, for each organisation a plan
+// grants credit to, the claude.ai organisation and what is left.
+func TestConsoleSessionOf(t *testing.T) {
+	now := time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC)
+	s := consoleSessionOf(testSession(t), now)
+	if s == nil || s.SignedOut || s.Account != testConsoleAccount || s.Email != "owner@example.com" || len(s.Orgs) != 1 {
+		t.Fatalf("got %+v", s)
+	}
+	o := s.Orgs[0]
+	if o.ConsoleOrg != testConsoleOrg || o.ClaudeOrg != testClaudeOrg || o.Monthly != 20000 || o.Credit.Remaining != 12345 || o.Credit.Granted != 20000 {
+		t.Fatalf("org %+v", o)
+	}
+	// Signed out of the Console.
+	out := `{"account":[403,"{\"error\":{\"details\":{\"error_code\":\"account_session_invalid\"}}}"],"orgs":[]}`
+	if s := consoleSessionOf(out, now); s == nil || !s.SignedOut {
+		t.Fatalf("signed out: %+v", s)
+	}
+	// Not understood: nothing.
+	for _, v := range []string{``, `x`, `{}`, `{"account":[500,""]}`, `{"account":[200,"{\"uuid\":\"../x\"}"]}`} {
+		if s := consoleSessionOf(v, now); s != nil {
+			t.Errorf("%s: %+v", v, s)
+		}
+	}
+}
+
+// The session's answer goes on the organisations whose credit goes to one of
+// its Console organisations; a signed-out session marks them so.
+func TestApplySession(t *testing.T) {
 	now := time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC)
 	site := &claudeSite{pages: []claudeOrgPage{
 		{org: "o1", credit: []byte(testLinkBody)},
-		{org: "o2", credit: []byte(testLinkBody)},
-		{org: "o3", credit: []byte(`{"status":"unlinked"}`)},
-		{org: "o4"},
+		{org: "o2", credit: []byte(`{"status":"unlinked"}`)},
+		{org: "o3"},
 	}}
-	var asked []string
-	readConsole(func(script string) (string, error) {
-		asked = append(asked, script)
-		if !strings.Contains(script, `"/api/organizations/`+testConsoleOrg+`/prepaid/credits"`) {
-			t.Fatalf("asked %s", script)
-		}
-		return "200\n" + testCreditsBody, nil
-	}, site, now)
-	if len(asked) != 1 {
-		t.Fatalf("asked %d times", len(asked))
+	applySession(site, consoleSessionOf(testSession(t), now))
+	if site.console == nil || site.pages[0].console == nil || site.pages[0].console.Remaining != 12345 || site.pages[1].console != nil || site.pages[2].console != nil {
+		t.Fatalf("got %+v", site.pages)
 	}
-	for i, p := range site.pages {
-		if linked := i < 2; (p.console != nil) != linked || (linked && p.console.Remaining != 12345) {
-			t.Errorf("page %d: %+v", i, p.console)
-		}
+	if !consoleLinked(site) || consoleLinked(&claudeSite{pages: site.pages[1:]}) {
+		t.Fatal("linked")
 	}
-	// A failed request or an answer not understood leaves them without one.
 	site = &claudeSite{pages: []claudeOrgPage{{org: "o1", credit: []byte(testLinkBody)}}}
-	readConsole(func(string) (string, error) { return "", errors.New("gone") }, site, now)
-	readConsole(func(string) (string, error) { return "", nil }, site, now)
-	readConsole(func(string) (string, error) { return "x\n{}", nil }, site, now)
-	if site.pages[0].console != nil {
-		t.Fatalf("got %+v", site.pages[0].console)
-	}
-	readConsole(func(string) (string, error) {
-		return `403` + "\n" + `{"error":{"details":{"error_code":"account_session_invalid"}}}`, nil
-	}, site, now)
+	applySession(site, &consoleSession{SignedOut: true, At: now})
 	if c := site.pages[0].console; c == nil || c.State != ConsoleSignedOut {
 		t.Fatalf("signed out: %+v", c)
+	}
+	applySession(site, nil)
+	if sessionState(nil) != "" || sessionState(site.console) != ConsoleSignedOut || sessionState(&consoleSession{}) != ConsoleOK {
+		t.Fatal("states")
+	}
+}
+
+// What a session said is kept per claude.ai organisation and read back.
+func TestConsoleReadings(t *testing.T) {
+	now := time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC)
+	dir := t.TempDir()
+	writeConsoleReadings(dir, consoleSessionOf(testSession(t), now))
+	writeConsoleReadings(dir, &consoleSession{SignedOut: true})
+	writeConsoleReadings(dir, nil)
+	got := ReadClaudeConsole(dir)
+	if len(got) != 1 || got[0].AccountUUID != testConsoleAccount || got[0].OrgUUID != testClaudeOrg || got[0].Credit.Remaining != 12345 || got[0].Monthly != 20000 {
+		t.Fatalf("got %+v", got)
+	}
+	// The claude.ai readings beside them are not taken for one.
+	if len(ReadClaudeWeb(dir)) != 0 {
+		t.Fatal("read as a website reading")
+	}
+}
+
+// Read again soon after a possible Console sign-in, and every few minutes
+// once the window has been open a while.
+func TestConsoleRecheckAfter(t *testing.T) {
+	if consoleRecheckAfter(time.Minute) != consoleRecheck || consoleRecheckAfter(2*time.Hour) != consoleLaterRecheck {
+		t.Fatal("recheck")
 	}
 }
 

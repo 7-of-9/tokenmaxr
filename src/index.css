@@ -103,3 +103,8 @@ button:focus-visible {
     background-color: #1a1a1a;
   }
 }
+
+/* No browser tap flash over a link's whole box on touch screens: links light themselves (see GalleryPage.css). */
+html {
+  -webkit-tap-highlight-color: transparent;
+}

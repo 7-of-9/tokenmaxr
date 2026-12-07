@@ -604,7 +604,8 @@ export function signInLink(account: Pick<Account, 'email' | 'acct'> & Partial<Pi
 /**
  * The collector's Console sign-in link for a Claude account (collector 0.4.49): tokenmaxr on this computer opens the
  * account's own window with a tab on the Console's sign-in page, so it can read what is left of the plan's API credit
- * (or, when no profile here reads the account, its sign-in window). The same query as signInLink.
+ * (or, since collector 0.4.52, when no profile here reads the account, a window on the Console's sign-in page alone: a
+ * Console sign-in counts on any computer). The same query as signInLink.
  */
 export function consoleLink(account: Pick<Account, 'email' | 'acct'> & Partial<Pick<Account, 'orgId' | 'orgKind'>>): string {
   return signInLink(account).replace('tokenmaxr://claude-sign-in?', 'tokenmaxr://claude-console?')

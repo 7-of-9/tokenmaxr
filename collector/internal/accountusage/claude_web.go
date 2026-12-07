@@ -249,6 +249,16 @@ func ClaudeWebUsage(profile string, passkeys, console bool) error {
 	}, first...)
 }
 
+// ClaudeConsoleWindow opens an ordinary, visible browser window in profile on
+// the Console's sign-in page only: a profile opened for the Console sign-in
+// of an account another machine reads (ClaudeReader.ConsoleOnly). The app
+// reads its Console tab once it is past the sign-in pages.
+func ClaudeConsoleWindow(profile string) error {
+	return claudeWebWindow(profile, false, func(passkeyNote) (string, error) {
+		return claudeConsoleLogin(), nil
+	})
+}
+
 // claudeWebWindow opens a visible window of profile on the address page
 // gives (passed what the window may say about passkeys), after a tab on each
 // of first, and returns at once.
@@ -545,6 +555,9 @@ type claudeSite struct {
 	// query is what the usage page put on its usage request
 	// ("cedar_ember=1&skip_spend=1"), for a later reading that asks itself.
 	query string
+	// console is the profile's Console session's answer, when it was asked
+	// (claude_console.go).
+	console *consoleSession
 }
 
 // claudeUsageQuery asks the usage request for the reset list, as the usage
@@ -570,16 +583,43 @@ const maxClaudeOrgs = 10
 // browser profiles, with no visible window, and returns the answers. The
 // browser is closed again before it returns.
 func visitClaudeSite(ctx context.Context, profile string) (*claudeSite, error) {
+	base, err := url.Parse(claudeWebBase)
+	if err != nil {
+		return nil, errors.New("Claude website address is not valid")
+	}
+	wanted := readReader(profile).Console == ConsoleOK
+	return hiddenVisit(ctx, profile, func(conn *cdpConn) (*claudeSite, error) {
+		site, err := readUsagePage(ctx, conn, base, true)
+		if err == nil && site != nil {
+			// What is left of the plan's API credit, from the Console.
+			consoleHidden(ctx, conn, site, wanted, time.Now())
+		}
+		return site, err
+	})
+}
+
+// visitConsoleOnly reads, with no visible window, the Console session of a
+// profile opened for a Console sign-in only (ClaudeReader.ConsoleOnly).
+func visitConsoleOnly(ctx context.Context, profile string) (*claudeSite, error) {
+	return hiddenVisit(ctx, profile, func(conn *cdpConn) (*claudeSite, error) {
+		site := &claudeSite{}
+		consoleHidden(ctx, conn, site, true, time.Now())
+		if site.console == nil {
+			return nil, errors.New("the Console did not answer")
+		}
+		return site, nil
+	})
+}
+
+// hiddenVisit starts the browser on profile with no visible window, hands
+// its first page to read, and closes the browser again before it returns.
+func hiddenVisit(ctx context.Context, profile string, read func(*cdpConn) (*claudeSite, error)) (*claudeSite, error) {
 	if !ClaudeWebSetUp(profile) {
 		return nil, ErrNoWebSignIn
 	}
 	exe := FindBrowser(profile)
 	if exe == "" {
 		return nil, ErrNoBrowser
-	}
-	base, err := url.Parse(claudeWebBase)
-	if err != nil {
-		return nil, errors.New("Claude website address is not valid")
 	}
 	// Starting a browser on a profile that is open hands the page to the
 	// open window: the reading waits until the sign-in window is closed.
@@ -651,12 +691,7 @@ func visitClaudeSite(ctx context.Context, profile string) (*claudeSite, error) {
 		return nil, err
 	}
 	conn = &cdpConn{ws: ws}
-	site, err := readUsagePage(ctx, conn, base, true)
-	if err == nil && site != nil {
-		// What is left of the plan's API credit, from the Console.
-		consoleHidden(ctx, conn, site, time.Now())
-	}
-	return site, err
+	return read(conn)
 }
 
 // readUsagePage takes the page conn is attached to to claude.ai's usage

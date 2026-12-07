@@ -90,12 +90,14 @@ type WebSection struct {
 
 // The section's texts.
 const (
-	WebHeading     = "Claude accounts"
-	webSignInHere  = "sign in here"
-	webConsoleHere = "sign in to the Console here"
-	webConsoleOn   = "sign in to the Console on "
-	webNameMax     = 30
-	webWhereMax    = 26
+	WebHeading = "Claude accounts"
+	// webSignIn is what every row that waits for a sign-in says, whichever
+	// it waits for (claude.ai's, or the Console's for what is left of its API
+	// credit) and wherever it is read: the row opens the window for it on
+	// this machine (owner direction 2026-12-07: "Just \"Sign in\"").
+	webSignIn   = "sign in"
+	webNameMax  = 30
+	webWhereMax = 26
 	// webCellMax is a name as a cell: a renderer that lays cells out cuts it
 	// to the room there is.
 	webCellMax = 64
@@ -113,21 +115,20 @@ func (a WebAccount) CanOpen() bool {
 
 // Says is the account's state in a few words: signed in, and where
 // ("signed in here", "signed in on MINI", "signed in here and on MINI"), or
-// "sign in here". Nothing in between (owner direction 2026-12-05: "you're
+// "sign in". Nothing in between (owner direction 2026-12-05: "you're
 // either signed in or not signed in ... And signed in on this machine or
 // another machine, or not. And that's all I care about"): a window open, a
 // reading under way or one that failed, a sign-out and a window closed before
-// the sign-in was done all say "sign in here".
+// the sign-in was done all say "sign in".
 //
 // Signed in, an account whose API credit waits for a Console sign-in (what
-// is left of it is the Console's; collector 0.4.50, owner report 2026-12-06:
-// "I see none of that at all ... on 0.449 GUI") says where that
-// sign-in is to be done: "sign in to the Console here" (its row opens the
-// window with the Console's sign-in page in front), else "sign in to the
-// Console on MINI".
+// is left of it is the Console's) says "sign in" too, on every machine: its
+// row opens a window here to sign in to the Console, which counts wherever
+// it is made (owner direction 2026-12-07: "It just needs to be signed in
+// somewhere ... just say sign in, sign in, sign in").
 func (a WebAccount) Says() string {
-	if a.State != WebSignedIn {
-		return webSignInHere
+	if a.State != WebSignedIn || a.Summary.ConsoleSignIn {
+		return webSignIn
 	}
 	here, others := false, []string(nil)
 	for _, w := range a.Where {
@@ -138,12 +139,6 @@ func (a WebAccount) Says() string {
 		}
 	}
 	on := clip(strings.Join(others, ", "), webWhereMax)
-	if a.Summary.ConsoleSignIn {
-		if here || on == "" {
-			return webConsoleHere
-		}
-		return webConsoleOn + on
-	}
 	switch {
 	case here && on != "":
 		return "signed in here and on " + on
@@ -241,7 +236,7 @@ func WebRows(w WebSection) []PanelLine {
 		a := w.Accounts[i]
 		l := PanelLine{Text: settingsIndent + text[i], Kind: LineAction, Row: RowAccount, Tone: a.tone(), Chips: a.Summary.chips()}
 		l.Cells[0], l.Cells[1] = clip(strings.TrimSpace(a.Name), webCellMax), a.Says()
-		if a.CanSignIn() || a.CanOpen() {
+		if a.CanSignIn() || a.CanOpen() || a.Summary.ConsoleSignIn {
 			l.Action = WebSignInAction(i)
 		}
 		out = append(out, l)

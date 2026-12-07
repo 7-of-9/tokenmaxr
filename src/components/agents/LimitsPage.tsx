@@ -428,10 +428,12 @@ function CreditTag({ account }: { account: Account }) {
   </span>
   if (!credit.consoleSignedOut || !SIGN_IN_LINKS || !account.acct) return tag
   const who = account.email || 'this account'
-  const how = `What is left of the plan's ${amount} a month is on the Claude Console (platform.claude.com), which the collector's window for ${who} is not signed in to. Click to open that window with the Console's sign-in page (Chrome asks before it opens tokenmaxr); sign in there as ${who} (Google or an email code), then close the window: the collector reads what is left with the account's usage, every hour.`
+  // One sign-in on any computer with tokenmaxr counts (owner direction 2026-12-07: "It just needs to be signed in
+  // somewhere ... Just \"Sign in\"").
+  const how = `What is left of the plan's ${amount} a month is on the Claude Console (platform.claude.com), which no collector is signed in to as ${who}. Click to open a Chrome window on this computer with the Console's sign-in page (Chrome asks before it opens tokenmaxr) and sign in there as ${who} (Google or an email code): what is left then shows here within minutes, and every hour after.`
   return <>
     {tag}
-    <a className="limits-reader is-link" href={consoleLink(account)} title={how} aria-label={how}>see what's left</a>
+    <a className="limits-reader is-link" href={consoleLink(account)} title={how} aria-label={how}>sign in</a>
   </>
 }
 
