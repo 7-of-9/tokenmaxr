@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -188,6 +189,10 @@ func (p Pass) Run(ctx context.Context, srcs []Source) Result {
 		if err != nil {
 			continue
 		}
+		// Newest first (owner direction 2026-12-07, through the voice
+		// project: "Why can't it upload it immediately?"): a dictation just
+		// spoken goes up with the next pass, ahead of any backlog.
+		slices.Reverse(list)
 		for _, d := range list {
 			if stopped || ctx.Err() != nil || !p.Now().Before(p.Until) {
 				r.Left++

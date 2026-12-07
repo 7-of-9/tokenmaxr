@@ -471,3 +471,36 @@ func TestPresent(t *testing.T) {
 		t.Fatal("a file is not an archive")
 	}
 }
+
+// The newest dictation goes first: with time for one upload, it is the one
+// sent, ahead of the older ones.
+func TestPassNewestFirst(t *testing.T) {
+	k := testKey(t)
+	srv := &blobServer{key: k, blobs: map[string][]byte{}}
+	hs := httptest.NewServer(srv)
+	defer hs.Close()
+	old := BlobBase
+	BlobBase = func(string) string { return hs.URL }
+	t.Cleanup(func() { BlobBase = old })
+
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	arch := t.TempDir()
+	meta := `{"AudioLength":2000,"AudioFormat":"mp3"}`
+	writeDictation(t, arch, "2026-12-05", "2026-12-05 08-00-00", "mp3", meta, []byte("invented audio a"), now.Add(-time.Hour))
+	writeDictation(t, arch, "2026-12-07", "2026-12-07 11-58-00", "mp3", meta, []byte("invented audio c"), now.Add(-time.Minute))
+	writeDictation(t, arch, "2026-12-06", "2026-12-06 09-00-00", "mp3", meta, []byte("invented audio b"), now.Add(-time.Hour))
+	sent, _ := LoadSent(filepath.Join(t.TempDir(), "dictation-sent.tsv"))
+	calls := 0
+	clock := func() time.Time {
+		calls++
+		if calls <= 2 { // the scan, and the first upload's check
+			return now
+		}
+		return now.Add(time.Hour)
+	}
+	p := Pass{Settings: testSettings(k), Machine: "testmachine", Sent: sent, Client: hs.Client(), Now: clock, Until: now.Add(time.Minute)}
+	r := p.Run(context.Background(), []Source{{App: "whispertyping", Dir: arch, Settle: whisperSettle}})
+	if r.Sent != 1 || r.Left != 2 || !sent.Done("whispertyping", "2026-12-07 11-58-00") {
+		t.Fatalf("pass %+v", r)
+	}
+}
