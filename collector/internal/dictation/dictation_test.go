@@ -438,3 +438,27 @@ func TestLabel(t *testing.T) {
 		}
 	}
 }
+
+// For each app the first folder that exists is read, a later one only when
+// it is missing; folders of other apps are read beside it.
+func TestPresent(t *testing.T) {
+	root := t.TempDir()
+	listener, talkify, whisper := filepath.Join(root, "listener"), filepath.Join(root, "talkify"), filepath.Join(root, "whisper")
+	srcs := []Source{{App: "talkify", Dir: listener}, {App: "talkify", Dir: talkify}, {App: "whispertyping", Dir: whisper}}
+	if got := Present(srcs); len(got) != 0 {
+		t.Fatalf("none there: %v", got)
+	}
+	os.MkdirAll(talkify, 0o755)
+	if got := Present(srcs); len(got) != 1 || got[0].Dir != talkify {
+		t.Fatalf("fallback: %v", got)
+	}
+	os.MkdirAll(listener, 0o755)
+	os.MkdirAll(whisper, 0o755)
+	if got := Present(srcs); len(got) != 2 || got[0].Dir != listener || got[1].Dir != whisper {
+		t.Fatalf("first there: %v", got)
+	}
+	os.WriteFile(filepath.Join(root, "file"), nil, 0o644)
+	if got := Present([]Source{{App: "talkify", Dir: filepath.Join(root, "file")}}); len(got) != 0 {
+		t.Fatal("a file is not an archive")
+	}
+}

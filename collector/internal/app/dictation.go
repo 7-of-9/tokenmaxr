@@ -203,10 +203,8 @@ func (a *App) dictationRole(cfg *store.Config) string {
 	if cfg.Dictation != nil && cfg.Dictation.Off {
 		return "sends none (switched off here)"
 	}
-	for _, src := range dictation.Sources() {
-		if fi, err := os.Stat(src.Dir); err == nil && fi.IsDir() {
-			return "sends its " + src.App + " dictations, sealed to the voice project's key"
-		}
+	if srcs := dictation.Present(dictation.Sources()); len(srcs) > 0 {
+		return "sends its " + srcs[0].App + " dictations, sealed to the voice project's key"
 	}
 	return "has no dictation archive to send"
 }
@@ -229,12 +227,7 @@ func (a *App) dictationPass(ctx context.Context, cfg *store.Config, sec store.Se
 	if until.Sub(now) < 3*time.Second {
 		return
 	}
-	var srcs []dictation.Source
-	for _, src := range dictation.Sources() {
-		if fi, err := os.Stat(src.Dir); err == nil && fi.IsDir() {
-			srcs = append(srcs, src)
-		}
-	}
+	srcs := dictation.Present(dictation.Sources())
 	if len(srcs) == 0 {
 		return
 	}

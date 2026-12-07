@@ -23,9 +23,11 @@ type Source struct {
 	Dir string
 }
 
-// Sources is where the dictation apps keep their archives on this machine
-// (absent folders are skipped): WhisperTyping's on Windows; on a Mac, the
-// archive a Talkify build with one keeps (Talkify itself keeps no audio).
+// Sources is where the dictation apps keep their archives on this machine,
+// in order of preference for each app: WhisperTyping's on Windows; on a Mac,
+// the voice project's listener, which records while Talkify has the
+// microphone (owner's choice, 2026-12-07: Talkify itself stays as it is and
+// keeps no audio), then an archive a Talkify build with one keeps.
 func Sources() []Source {
 	var out []Source
 	switch runtime.GOOS {
@@ -35,7 +37,27 @@ func Sources() []Source {
 		}
 	case "darwin":
 		if h, err := os.UserHomeDir(); err == nil {
-			out = append(out, Source{App: "talkify", Dir: filepath.Join(h, "Library", "Application Support", "Talkify", "Archive")})
+			support := filepath.Join(h, "Library", "Application Support")
+			out = append(out,
+				Source{App: "talkify", Dir: filepath.Join(support, "DMVoiceListener", "Archive")},
+				Source{App: "talkify", Dir: filepath.Join(support, "Talkify", "Archive")})
+		}
+	}
+	return out
+}
+
+// Present is the sources to read: for each app, the first of its folders
+// that exists (a later one is only the fallback).
+func Present(srcs []Source) []Source {
+	var out []Source
+	seen := map[string]bool{}
+	for _, src := range srcs {
+		if seen[src.App] {
+			continue
+		}
+		if fi, err := os.Stat(src.Dir); err == nil && fi.IsDir() {
+			seen[src.App] = true
+			out = append(out, src)
 		}
 	}
 	return out
