@@ -227,9 +227,12 @@ func TestConsoleState(t *testing.T) {
 func TestWindowDueConsole(t *testing.T) {
 	now := time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC)
 	p := ClaudeProfile{InUse: true, Dir: t.TempDir()}
-	p.State, p.Console, p.AttemptAt, p.SignInAt = ReaderOK, ConsoleSignedOut, now.Add(-time.Minute), now.Add(-5*time.Minute)
-	// No window answers here, so no tab is on the Console: the hourly turn.
+	p.State, p.Console, p.AttemptAt, p.SignInAt = ReaderOK, ConsoleSignedOut, now.Add(-40*time.Second), now.Add(-5*time.Minute)
+	// No window answers here, so no tab is on the Console: the minute's turn.
 	if p.WindowDue(now) {
 		t.Fatal("due with no Console tab")
+	}
+	if !p.WindowDue(now.Add(20 * time.Second)) {
+		t.Fatal("not due a minute after its last reading")
 	}
 }

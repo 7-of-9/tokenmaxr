@@ -467,11 +467,17 @@ func consoleTab(t windowTab) bool {
 	return u.Path != "" && u.Path != "/"
 }
 
+// consoleTabEvery is how often an open window signed in to the Console, with
+// no tab of its own on the Console, has one opened behind the others to read
+// it: the window is read every minute (windowCheckEvery), and a tab opened
+// and closed every minute would flicker in the owner's tab strip.
+const consoleTabEvery = 15 * time.Minute
+
 // consoleWindow reads the Console for the reading of a window that is open:
 // in a tab of it on the Console's address, past the sign-in pages (the owner
 // has just signed in there), else, when the profile was signed in to the
-// Console at its last reading (wasIn), in a tab opened behind the others
-// and closed again at once. A profile that is not signed in to the Console
+// Console at its last reading and that is consoleTabEvery ago (wasIn), in a
+// tab opened behind the others and closed again at once. A profile that is not signed in to the Console
 // is not asked (nothing would come of it), and its Console tab, while the
 // owner signs in, is left alone.
 func consoleWindow(ctx context.Context, profile string, tabs []windowTab, site *claudeSite, wasIn bool, now time.Time) {

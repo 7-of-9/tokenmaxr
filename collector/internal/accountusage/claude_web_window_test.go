@@ -184,8 +184,8 @@ func TestAccountPages(t *testing.T) {
 	}
 }
 
-// An open window is read once it is signed in after it was opened, then on
-// the hidden reading's turn.
+// An open window is read once it is signed in after it was opened, then
+// every minute; ten minutes after a failure.
 func TestWindowDue(t *testing.T) {
 	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
@@ -196,12 +196,58 @@ func TestWindowDue(t *testing.T) {
 		{"closed", ClaudeProfile{ClaudeReader: ClaudeReader{SignInAt: now, AttemptAt: now.Add(-time.Hour)}}, false},
 		{"just opened", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{SignInAt: now.Add(-time.Minute), AttemptAt: now.Add(-2 * time.Hour)}}, true},
 		{"never read", ClaudeProfile{InUse: true}, true},
-		{"read 20 minutes ago", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{State: ReaderOK, SignInAt: now.Add(-time.Hour), AttemptAt: now.Add(-20 * time.Minute)}}, false},
-		{"read an hour ago", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{State: ReaderOK, SignInAt: now.Add(-2 * time.Hour), AttemptAt: now.Add(-time.Hour)}}, true},
+		{"read 30 seconds ago", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{State: ReaderOK, SignInAt: now.Add(-time.Hour), AttemptAt: now.Add(-30 * time.Second)}}, false},
+		{"read a minute ago", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{State: ReaderOK, SignInAt: now.Add(-2 * time.Hour), AttemptAt: now.Add(-time.Minute)}}, true},
+		{"failed 5 minutes ago", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{State: "error", SignInAt: now.Add(-2 * time.Hour), AttemptAt: now.Add(-5 * time.Minute)}}, false},
 		{"failed 11 minutes ago", ClaudeProfile{InUse: true, ClaudeReader: ClaudeReader{State: "error", SignInAt: now.Add(-2 * time.Hour), AttemptAt: now.Add(-11 * time.Minute)}}, true},
 	} {
 		if got := c.p.WindowDue(now); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A Console sign-in in a window already open replaces the Console sign-in
+// tabs it was given before, and only those.
+func TestStaleSignInTabs(t *testing.T) {
+	profile := t.TempDir()
+	front := "file:///C:/p/claude-1/" + consolePageFile
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[{"id":"1","type":"page","url":"` + claudeWebBase + `/new#settings/usage"},
+			{"id":"2","type":"page","url":"` + claudeConsoleBase + `/login"},
+			{"id":"3","type":"iframe","url":"https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html"},
+			{"id":"4","type":"page","url":"` + front + `"},
+			{"id":"5","type":"page","url":"` + claudeConsoleBase + `/dashboard"},
+			{"id":"6","type":"page","url":"` + claudeConsoleBase + `/magic-link?x=1"},
+			{"id":"7","type":"page","url":"` + claudeWebBase + `/login"}]`))
+	}))
+	defer srv.Close()
+	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	if err := os.WriteFile(filepath.Join(profile, devToolsPortFile), []byte(port+"\n/devtools/browser/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(staleSignInTabs(profile, []string{front}), ","); got != "2,4,6" {
+		t.Fatalf("closed %s, want 2,4,6", got)
+	}
+}
+
+// The Console sign-in page says which sign-in is missing and as whom.
+func TestConsoleSignInPage(t *testing.T) {
+	here := consoleSignInPage("a@example.com", 3, true)
+	for _, want := range []string{"Sign in to the Claude Console as", "a@example.com", "claude.ai is signed in here", "#3",
+		"Copy the address and open the Console sign-in", claudeConsoleBase + "/login", "Continue with Google"} {
+		if !strings.Contains(here, want) {
+			t.Errorf("page for an account read here lacks %q", want)
+		}
+	}
+	apple := consoleSignInPage("x1@privaterelay.appleid.com", 1, false)
+	if !strings.Contains(apple, "Apple forwards it") || strings.Contains(apple, "Continue with Google") || strings.Contains(apple, "claude.ai is signed in here") {
+		t.Error("page for an Apple account read elsewhere")
+	}
+	if s := consoleSignInPage(`<b>@example.com`, 1, true); strings.Contains(s, "<b>") {
+		t.Error("the address is not escaped")
+	}
+	if s := consoleSignInPage("", 1, true); !strings.Contains(s, "Open the Console sign-in") || strings.Contains(s, "Copy the address") {
+		t.Error("page with no address")
 	}
 }

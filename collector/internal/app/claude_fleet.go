@@ -658,10 +658,14 @@ func (w *windowReads) finished(d *Desktop, r windowRead) {
 		}
 		return
 	}
+	// Read every minute while open: logged when first read, and when read
+	// again after a failure, not every minute.
+	recovered := w.failed[r.slot] != ""
 	delete(w.failed, r.slot)
-	if r.first {
+	switch {
+	case r.first:
 		d.a.Log.Printf("claude-web: #%d read in its open window, which stays open on the usage page", r.slot)
-	} else {
+	case recovered:
 		d.a.Log.Printf("claude-web: #%d read again in its open window", r.slot)
 	}
 	d.limits.due()

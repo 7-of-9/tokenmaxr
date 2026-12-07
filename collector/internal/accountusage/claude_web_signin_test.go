@@ -342,12 +342,21 @@ func TestConsoleSignInFor(t *testing.T) {
 	if p, err := ConsoleSignInFor(dir, "a@example.com", SignInLine{Acct: "a_u1"}, hashOf, now); err != nil || p.Slot != 1 || p.ConsoleOnly {
 		t.Fatalf("read here: %+v, %v", p, err)
 	}
+	// The window opens on a page that says which sign-in is missing.
+	page, _ := os.ReadFile(filepath.Join(one.Dir, consolePageFile))
+	if s := string(page); !strings.Contains(s, "Sign in to the Claude Console as") || !strings.Contains(s, "a@example.com") ||
+		!strings.Contains(s, "claude.ai is signed in here") {
+		t.Fatalf("the Console page for an account read here:\n%s", s)
+	}
 
 	// b@ is read on another machine: a window for the Console alone, #2.
 	line := SignInLine{Acct: "a_u2", Org: "o_2", Kind: "personal"}
 	p, err := ConsoleSignInFor(dir, "b@example.com", line, hashOf, now)
 	if err != nil || p.Slot != 2 || !p.ConsoleOnly || p.Wanted != "b@example.com" || p.For != line || !p.SignInAt.Equal(now) {
 		t.Fatalf("read elsewhere: %+v, %v", p, err)
+	}
+	if page, _ := os.ReadFile(filepath.Join(p.Dir, consolePageFile)); !strings.Contains(string(page), "Another of your machines reads this account") {
+		t.Fatalf("the Console page for an account read elsewhere:\n%s", page)
 	}
 	if p, _ = ConsoleSignInFor(dir, "b@example.com", line, hashOf, now); p.Slot != 2 {
 		t.Fatalf("again: #%d", p.Slot)

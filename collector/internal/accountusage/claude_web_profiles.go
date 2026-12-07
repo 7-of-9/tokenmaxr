@@ -69,6 +69,9 @@ type ClaudeReader struct {
 	// while it is signed out, the account's window opens a Console sign-in
 	// tab beside the usage page (claude_console.go).
 	Console string `json:"console,omitempty"`
+	// ConsoleReadAt is when the Console last answered a reading of this
+	// profile (consoleTabEvery).
+	ConsoleReadAt time.Time `json:"consoleReadAt,omitzero"`
 	// For is the dashboard line the last sign-in window was opened from
 	// (its button names it): until this profile reads that account and
 	// organisation, the machine reports how the sign-in stands on that line
@@ -237,8 +240,8 @@ func openSignIn(p ClaudeProfile, email string, line SignInLine, now time.Time, p
 
 // OpenClaudeUsage opens, in the profile that reads the account acct (as
 // hashOf hashes accounts), a window on claude.ai's usage page
-// (ClaudeWebUsage), with a Console sign-in tab first when console asks for
-// one or the profile is not signed in to the Console. Like a sign-in window,
+// (ClaudeWebUsage), with the Console's sign-in first when console asks for
+// it. Like a sign-in window,
 // it is noted so that the profile is read again as soon as the window is
 // closed. ErrNoProfile when no profile here reads the account.
 func OpenClaudeUsage(browserDir, acct string, hashOf func(accountUUID string) string, now time.Time, console bool) (ClaudeProfile, error) {
@@ -293,7 +296,7 @@ func ConsoleSignInFor(browserDir, email string, line SignInLine, hashOf func(acc
 		p = ClaudeProfile{Slot: slot, Dir: claudeProfileDir(browserDir, slot)}
 		os.RemoveAll(p.Dir)
 	}
-	if err := ClaudeConsoleWindow(p.Dir); err != nil {
+	if err := ClaudeConsoleWindow(p.Dir, email, p.Slot); err != nil {
 		return ClaudeProfile{}, err
 	}
 	r := readReader(p.Dir)
@@ -321,9 +324,11 @@ func OpenClaudeUsageSlot(browserDir string, slot int, now time.Time) (ClaudeProf
 }
 
 // openUsage opens p's usage window and records it as a window opened, so
-// the app reads it while it is open.
+// the app reads it while it is open. With console, the Console's sign-in
+// comes first: the caller asks for it when no machine has the account's
+// Console (a sign-in anywhere counts), not whenever this profile lacks one.
 func openUsage(p ClaudeProfile, now time.Time, console bool) (ClaudeProfile, error) {
-	if err := ClaudeWebUsage(p.Dir, false, console || p.Console == ConsoleSignedOut); err != nil {
+	if err := ClaudeWebUsage(p.Dir, p.Email, p.Slot, false, console); err != nil {
 		return ClaudeProfile{}, err
 	}
 	r := readReader(p.Dir)
@@ -453,6 +458,9 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 	}
 	// What the profile's Console session said, whoever's account it is.
 	writeConsoleReadings(outDir, site.console)
+	if site.console != nil {
+		r.ConsoleReadAt = at
+	}
 	if prev.ConsoleOnly {
 		r.State, r.Error, r.ReadAt, r.Console = ReaderOK, "", at, sessionState(site.console)
 		writeReader(profile, r)
@@ -496,7 +504,7 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 		markReadings(outDir, site.account, gone, ReaderRemoved, at)
 	}
 	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at, For: prev.For,
-		UsageQuery: prev.UsageQuery, Console: consoleState(out)}
+		UsageQuery: prev.UsageQuery, Console: consoleState(out), ConsoleReadAt: r.ConsoleReadAt}
 	if s := sessionState(site.console); s != "" {
 		// The session's own answer, whoever's credit it holds: a profile
 		// signed in to the Console is asked again at its next reading.

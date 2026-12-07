@@ -175,7 +175,8 @@ func visitOpenWindow(ctx context.Context, profile string) (*claudeSite, error) {
 		}
 	}
 	if err == nil && site != nil {
-		consoleWindow(ctx, profile, tabs, site, prev.Console == ConsoleOK, time.Now())
+		now := time.Now()
+		consoleWindow(ctx, profile, tabs, site, prev.Console == ConsoleOK && now.Sub(prev.ConsoleReadAt) >= consoleTabEvery, now)
 	}
 	return site, err
 }
@@ -276,11 +277,21 @@ func closeTab(profile, id string) {
 	(&cdpConn{ws: ws}).call(ctx, "Target.closeTarget", map[string]string{"targetId": id})
 }
 
+// windowCheckEvery is how often a profile open in a window is read there
+// (owner direction 2026-12-07: "It needs to be probing that profile to
+// actually determine, am I signed in or not ... regularly, repeatedly ...
+// every fucking minute"): by the page's own requests, in the tab where it is,
+// so a sign-in or a sign-out there shows on the account's line within a
+// minute. A profile with no window open cannot be signed in or out but by
+// its session lapsing; it is read hourly, out of sight (claude.ai answers
+// frequent out-of-sight readings with its "Just a moment" check).
+const windowCheckEvery = time.Minute
+
 // WindowDue reports whether profile p, open in a window, should be read in
 // that window at now: as soon as it is signed in after the window was
-// opened (SignInAt after AttemptAt), then on the turn a hidden reading would
-// have (hourly; ten minutes after a failure), since none can run while the
-// window holds the profile.
+// opened (SignInAt after AttemptAt), then every minute (ten minutes after a
+// failure), since no hidden reading can run while the window holds the
+// profile.
 func (p ClaudeProfile) WindowDue(now time.Time) bool {
 	if !p.InUse {
 		return false
@@ -294,7 +305,7 @@ func (p ClaudeProfile) WindowDue(now time.Time) bool {
 	if p.Console == ConsoleSignedOut && now.Sub(p.AttemptAt) >= consoleRecheckAfter(now.Sub(p.SignInAt)) && consoleSignedInNow(p.Dir) {
 		return true
 	}
-	wait := ClaudeWebEvery
+	wait := windowCheckEvery
 	if p.State == "error" {
 		wait = claudeWebRetry
 	}

@@ -222,7 +222,7 @@ var signInWindow = []string{"--window-position=120,80", "--window-size=1180,900"
 // On a machine that cannot use a phone's passkey the window offers none
 // (passkeys.go), unless passkeys asks for them.
 func ClaudeWebLogin(profile, email string, slot int, passkeys bool) error {
-	return claudeWebWindow(profile, passkeys, func(note passkeyNote) (string, error) {
+	return claudeWebWindow(profile, passkeys, false, func(note passkeyNote) (string, error) {
 		page := filepath.Join(profile, signInPageFile)
 		if err := os.WriteFile(page, []byte(signInPage(email, slot, note)), 0o600); err != nil {
 			return "", errors.New("could not write to the browser profile folder")
@@ -236,33 +236,54 @@ func ClaudeWebLogin(profile, email string, slot int, passkeys bool) error {
 // to see it for himself (owner direction 2026-12-05: "have the profile pop
 // up ... bring me directly to the settings page so I can eyeball myself
 // manually"). Like the sign-in window, the app reads it while it is open.
-// With console, a tab on the Console's sign-in page comes first (the profile
-// is not signed in to the Console, so what is left of the plan's API credit
-// is not known; claude_console.go).
-func ClaudeWebUsage(profile string, passkeys, console bool) error {
-	var first []string
-	if console {
-		first = []string{claudeConsoleLogin()}
+// With console (what is left of the plan's API credit is not known, as no
+// machine is signed in to the Console for the account; claude_console.go),
+// the collector's Console sign-in page, for email and profile number slot,
+// comes first; a window already open on the profile gets only that page, in
+// front (claudeWebWindow).
+func ClaudeWebUsage(profile, email string, slot int, passkeys, console bool) error {
+	usage := func(passkeyNote) (string, error) { return claudeWebBase + "/settings/usage", nil }
+	if !console {
+		return claudeWebWindow(profile, passkeys, false, usage)
 	}
-	return claudeWebWindow(profile, passkeys, func(passkeyNote) (string, error) {
-		return claudeWebBase + "/settings/usage", nil
-	}, first...)
+	front, err := writeConsolePage(profile, email, slot, true)
+	if err != nil {
+		return err
+	}
+	return claudeWebWindow(profile, passkeys, true, usage, front)
 }
 
 // ClaudeConsoleWindow opens an ordinary, visible browser window in profile on
-// the Console's sign-in page only: a profile opened for the Console sign-in
-// of an account another machine reads (ClaudeReader.ConsoleOnly). The app
-// reads its Console tab once it is past the sign-in pages.
-func ClaudeConsoleWindow(profile string) error {
-	return claudeWebWindow(profile, false, func(passkeyNote) (string, error) {
-		return claudeConsoleLogin(), nil
+// the collector's Console sign-in page only: a profile opened for the Console
+// sign-in of an account another machine reads (ClaudeReader.ConsoleOnly). The
+// app reads its Console tab once it is past the sign-in pages.
+func ClaudeConsoleWindow(profile, email string, slot int) error {
+	return claudeWebWindow(profile, false, true, func(passkeyNote) (string, error) {
+		return writeConsolePage(profile, email, slot, false)
 	})
+}
+
+// writeConsolePage writes profile's Console sign-in page (consoleSignInPage)
+// and gives its address.
+func writeConsolePage(profile, email string, slot int, here bool) (string, error) {
+	page := filepath.Join(profile, consolePageFile)
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		return "", errors.New("could not create the browser profile folder")
+	}
+	if err := os.WriteFile(page, []byte(consoleSignInPage(email, slot, here)), 0o600); err != nil {
+		return "", errors.New("could not write to the browser profile folder")
+	}
+	return fileURL(page), nil
 }
 
 // claudeWebWindow opens a visible window of profile on the address page
 // gives (passed what the window may say about passkeys), after a tab on each
-// of first, and returns at once.
-func claudeWebWindow(profile string, passkeys bool, page func(passkeyNote) (string, error), first ...string) error {
+// of first, and returns at once. With intoOpen, a window already open on the
+// profile gets only the tabs in front (first, else page's), as tabs in that
+// window, in front, and the Console sign-in tabs it was given before are
+// closed (owner report 2026-12-07: a second click left the Console's bare
+// sign-in form in a window beside the page that says what it is for).
+func claudeWebWindow(profile string, passkeys, intoOpen bool, page func(passkeyNote) (string, error), first ...string) error {
 	exe := FindBrowser(profile)
 	if exe == "" {
 		return ErrNoBrowser
@@ -302,12 +323,87 @@ func claudeWebWindow(profile string, passkeys bool, page func(passkeyNote) (stri
 		// closed now; this window writes its own.
 		os.Remove(filepath.Join(profile, devToolsPortFile))
 	}
-	cmd := exec.Command(exe, windowArgs(profile, addr, hide, first)...)
+	args := windowArgs(profile, addr, hide, first)
+	var stale []string
+	if intoOpen && open {
+		front := first
+		if len(front) == 0 {
+			front = []string{addr}
+		}
+		stale = staleSignInTabs(profile, front)
+		args = append([]string{"--user-data-dir=" + profile}, front...)
+	}
+	cmd := exec.Command(exe, args...)
 	if err := cmd.Start(); err != nil {
 		return errors.New("could not start the browser")
 	}
 	go cmd.Wait()
+	if len(stale) > 0 {
+		closeWhenReplaced(profile, stale)
+	}
 	return nil
+}
+
+// closeWhenReplaced closes the tabs stale of the window open on profile once
+// a tab of the collector's Console sign-in page that is not one of them is
+// up (so the window never loses its last tab), waiting a few seconds at
+// most; it returns only then, as a dashboard link is handled by a process
+// that ends when it returns.
+func closeWhenReplaced(profile string, stale []string) {
+	old := map[string]bool{}
+	for _, id := range stale {
+		old[id] = true
+	}
+	for wait := time.Now().Add(6 * time.Second); time.Now().Before(wait); time.Sleep(150 * time.Millisecond) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		tabs, err := openWindowTabs(ctx, profile)
+		cancel()
+		for _, t := range tabs {
+			if err == nil && t.Type == "page" && !old[t.ID] && strings.HasSuffix(t.URL, "/"+consolePageFile) {
+				for _, id := range stale {
+					closeTab(profile, id)
+				}
+				return
+			}
+		}
+	}
+}
+
+// staleSignInTabs is the ids of the tabs of the window open on profile that
+// a new set of tabs in front (front) replaces: copies of them, the
+// collector's Console sign-in page, and tabs on the Console's sign-in pages.
+func staleSignInTabs(profile string, front []string) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	tabs, err := openWindowTabs(ctx, profile)
+	if err != nil {
+		return nil
+	}
+	same := map[string]bool{}
+	for _, f := range front {
+		same[f] = true
+	}
+	var out []string
+	for _, t := range tabs {
+		if t.Type == "page" && (same[t.URL] || strings.HasSuffix(t.URL, "/"+consolePageFile) || consoleSignInTab(t.URL)) {
+			out = append(out, t.ID)
+		}
+	}
+	return out
+}
+
+// consoleSignInTab reports whether raw is one of the Console's sign-in pages.
+func consoleSignInTab(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme+"://"+u.Host != claudeConsoleBase {
+		return false
+	}
+	for _, p := range signInPaths {
+		if strings.HasPrefix(u.Path, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // windowArgs is signInArgs with a tab on each of first before page's: Chrome
