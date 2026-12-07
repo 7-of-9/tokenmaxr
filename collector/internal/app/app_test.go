@@ -46,6 +46,9 @@ type fakeAPI struct {
 	// as the server does: an opaque blob it never decrypts.
 	fleetGitHub                        *fakeFleetGitHub
 	fleetGets, fleetPuts, fleetDeletes int
+	// fleetDictation is the fleet's shared dictation settings, kept the same
+	// way (/api/fleet/dictation).
+	fleetDictation *fakeFleetGitHub
 	// fleetEscrowed: the server keeps the fleet key (a fleet linked from
 	// the browser), as PUT reports.
 	fleetEscrowed bool
@@ -132,6 +135,34 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 			case http.MethodDelete:
 				f.fleetDeletes++
 				f.fleetGitHub = nil
+				w.WriteHeader(204)
+			default:
+				w.WriteHeader(405)
+			}
+		case "/api/fleet/dictation":
+			by := f.machine(r)
+			if by == "" {
+				w.WriteHeader(401)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet:
+				if f.fleetDictation == nil {
+					w.WriteHeader(404)
+					w.Write([]byte(`{"error":"no shared settings"}`))
+					return
+				}
+				json.NewEncoder(w).Encode(f.fleetDictation)
+			case http.MethodPut:
+				var in struct{ Blob string }
+				if json.NewDecoder(r.Body).Decode(&in) != nil || !fleetBlobOK(in.Blob) {
+					w.WriteHeader(400)
+					return
+				}
+				f.fleetDictation = &fakeFleetGitHub{Blob: in.Blob, UpdatedAt: time.Now().UTC(), By: by}
+				json.NewEncoder(w).Encode(map[string]any{"updatedAt": f.fleetDictation.UpdatedAt, "escrowed": f.fleetEscrowed})
+			case http.MethodDelete:
+				f.fleetDictation = nil
 				w.WriteHeader(204)
 			default:
 				w.WriteHeader(405)

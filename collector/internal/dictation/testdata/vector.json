@@ -1,0 +1,8 @@
+{
+  "note": "Invented dictation, throwaway X25519 key pair: dm-voice dictation v1 (DMV1), as the collector seals it.",
+  "recipientPriv": "K8B+oOVROJX7WcRwBv+vsjl3Mml0w92gsGn4a5pzJH4=",
+  "recipientPub": "Ve12Vb4p8faQu4+Qmqiu4oDoajUIwxxsPVuAzqoSkGI=",
+  "blobName": "testmachine/e29c21cd66449510dd58187b9e8b1a85a8e0f6508bf3226aa69e10f94fd91b8b.dmv1",
+  "payload": "{\"v\":1,\"app\":\"whispertyping\",\"machine\":\"testmachine\",\"stem\":\"2026-01-02 03-04-05\",\"audioType\":\"mp3\",\"audioSha256\":\"e29c21cd66449510dd58187b9e8b1a85a8e0f6508bf3226aa69e10f94fd91b8b\",\"source\":{\"AudioLength\":1500,\"AudioFormat\":\"mp3\",\"Cancelled\":false,\"Transcription\":\"An invented test dictation.\"},\"audio\":\"SUQzBABpbnZlbnRlZCBhdWRpbyBieXRlcw==\"}",
+  "sealed": "RE1WMdxxlU+dMQhX0Ze3ZXMWnBeW0bHSAaneurUqUr4aRcEKLyUtTrNaqzA+QfYSwhDpQeMdNNmSlrOwGr14UGl6r4dO1l7yTjZw5CBIU7pkSgGHsbmXzieok8LZk+2iAZMdX70qdL4EIo9w6KOErr6PPV3kkgJKhtl+pEqQFLnNRp7mquN8HWbM+kGO2o+2A4iPnpq14lXkeAYMGuxUXOPULv3ZTpPRkhhZnHzGf3Xrbi+lAytysl7u211rJXZhVoe9y9Taz9cP3NjNrLVLh2a4wZD72qEJ58D/+DW7ZQx/v5tb/k/jdt1umIiAm6um53Cbjxmfw+xL+6UOuZZtcVC5yvMW2yrGavanrWRBfApeOy1az8JhCDMf6njq6RCn0WVOn22mMj1Wg8juU3Mzgu038bszsjNSeHX/rMXJKImyafYPDXiZAMw7mGl3j6R1x/v8wLb/cAROvMlPwtQsw9hTmwO7mrjjpOMZ/Zq67hhM6IA1MoJrj8Ny4aqdICx7hO5gZRzPy0oWV0nuR7u9L8x4BSoQMQ=="
+}

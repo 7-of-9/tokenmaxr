@@ -19,7 +19,7 @@ import { handlePromptCounts } from '../src/lib/prompt-counts.js'
 import { handleLimits } from '../src/lib/limits.js'
 import { handleLimitProjects } from '../src/lib/limit-projects.js'
 import { handleLink } from '../src/lib/link.js'
-import { handleFleetGitHub } from '../src/lib/fleet-github.js'
+import { handleFleetDictation, handleFleetGitHub } from '../src/lib/fleet-github.js'
 import { handleGithubDevice } from '../src/lib/github-device.js'
 import { handleBrowserSession, withBrowserSession, withOptionalBrowserSession } from '../src/lib/browser-session.js'
 import { resolveConnectionString } from '../scripts/storage-env.js'
@@ -38,6 +38,7 @@ const ROUTES = [
   ['GET', /^\/api\/prompts$/, withBrowserSession(handlePrompts)],
   ['GET', /^\/api\/prompts\/([^/]+)$/, withBrowserSession(handlePrompts), 'id'],
   ['GET,PUT,DELETE', /^\/api\/fleet\/github$/, handleFleetGitHub],
+  ['GET,PUT,DELETE', /^\/api\/fleet\/dictation$/, handleFleetDictation],
   ['POST,OPTIONS', /^\/api\/github\/device\/(code|token)$/, handleGithubDevice, 'step'],
 ]
 

@@ -128,6 +128,12 @@ func Rollup(home string) string { return filepath.Join(home, "rollup.json") }
 // (internal/sentlog), for the weekly re-check.
 func Sent(home string) string { return filepath.Join(home, "sent.bin") }
 
+// DictationSent records the dictations sent (hashes and stems, no words);
+// DictationDrop is where the voice project drops the upload settings on its
+// own machine (internal/dictation).
+func DictationSent(home string) string { return filepath.Join(home, "dictation-sent.tsv") }
+func DictationDrop(home string) string { return filepath.Join(home, "inbox", "dictation.json") }
+
 func QuotaWork(home string) string { return filepath.Join(Quota(home), "work") }
 
 // WebClaude and ChromeExtension are where collector 0.4.16's Claude Web

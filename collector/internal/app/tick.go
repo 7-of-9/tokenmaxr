@@ -338,6 +338,8 @@ func (a *App) Tick(ctx context.Context, o TickOptions) (TickReport, error) {
 	// that signed in, adopted (or renewed, or dropped) by the others. A newly
 	// adopted sign-in publishes from the next tick, after its rollup rebuild.
 	a.fleetGitHub(ctx, &cfg, &sec, st)
+	// The dictation upload's settings, the same way (SPEC "Dictations").
+	a.fleetDictation(ctx, &cfg, &sec, st)
 
 	// The GitHub publisher: daily aggregates and quota meters, when due.
 	if ru != nil {
@@ -368,6 +370,10 @@ func (a *App) Tick(ctx context.Context, o TickOptions) (TickReport, error) {
 		st.LastUpdateCheck = start
 		staged, rep.Updated = a.checkUpdate(ctx, &cfg, st)
 	}
+
+	// Dictations, sealed to the voice project's key, with what is left of
+	// the budget (internal/dictation).
+	a.dictationPass(ctx, &cfg, sec, st, deadline)
 
 	st.LastTick = start
 	st.LastTickMs = a.Now().Sub(start).Milliseconds()

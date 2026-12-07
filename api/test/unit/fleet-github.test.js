@@ -8,7 +8,7 @@ import { client } from '../scenario.js'
 import { CREATED_ON_USE, TABLES, memoryStore } from '../../src/lib/tables.js'
 import { createInvite, handleEnroll } from '../../src/lib/enroll.js'
 import { runHandler } from '../../src/lib/http.js'
-import { FLEET_SECRETS, MAX_BLOB_BYTES, blobProblem, handleFleetGitHub } from '../../src/lib/fleet-github.js'
+import { FLEET_SECRETS, MAX_BLOB_BYTES, blobProblem, handleFleetDictation, handleFleetGitHub } from '../../src/lib/fleet-github.js'
 import { KFP } from '../fixtures.js'
 
 const NOW = new Date('2026-10-05T09:00:00Z')
@@ -197,6 +197,66 @@ test('GET, PUT and DELETE /api/fleet/github over HTTP through the harness', asyn
     assert.equal(del.raw, '')
     assert.equal((await http('DELETE', '/api/fleet/github', { headers: tok })).status, 204)
     assert.equal((await http('GET', '/api/fleet/github', { headers: tok })).status, 404)
+  } finally {
+    server.close()
+  }
+})
+
+// /api/fleet/dictation is the same handler on its own row: the voice
+// project's upload settings, sealed with the fleet key by the machine they
+// were dropped on. The two shares never touch each other.
+test('the dictation share is its own row beside the GitHub sign-in', async () => {
+  const store = memoryStore()
+  const a = await enroll(store, 'studio')
+  const b = await enroll(store, 'mini')
+  const dcall = (method, token, body, now = NOW) =>
+    handleFleetDictation({ method, headers: token ? { 'x-d0m1-token': token } : {}, query: {}, params: {}, body, now }, { store, env: {} })
+
+  assert.equal((await dcall('GET', null)).status, 401)
+  const missing = await dcall('GET', b.token)
+  assert.equal(missing.status, 404)
+  assert.match(missing.jsonBody.error, /dictation/)
+  isPrivate(missing)
+
+  const github = share()
+  const dictation = share(300)
+  assert.equal((await call(store, 'PUT', a.token, { blob: github })).status, 200)
+  const put = await dcall('PUT', a.token, { blob: dictation })
+  assert.equal(put.status, 200)
+  isPrivate(put)
+  assert.deepEqual((await dcall('GET', b.token)).jsonBody, { blob: dictation, updatedAt: NOW.toISOString(), by: a.machineId })
+  assert.equal((await call(store, 'GET', b.token)).jsonBody.blob, github)
+  const rows = [...store._tables.get(FLEET_SECRETS).values()].map(({ entity }) => entity.rowKey).sort()
+  assert.deepEqual(rows, ['dictation', 'github'])
+
+  assert.equal((await dcall('PUT', a.token, { blob: Buffer.from('{"sas":"x"}').toString('base64') })).status, 400)
+  assert.equal((await dcall('DELETE', b.token)).status, 204)
+  assert.equal((await dcall('GET', a.token)).status, 404)
+  assert.equal((await call(store, 'GET', a.token)).jsonBody.blob, github)
+  const run = await runHandler(handleFleetDictation, { method: 'PUT', headers: { 'x-d0m1-token': a.token }, readBody: async () => '{nope' }, { store, env: {} })
+  assert.equal(run.status, 400)
+  isPrivate(run)
+})
+
+test('GET, PUT and DELETE /api/fleet/dictation over HTTP through the harness', async () => {
+  const store = memoryStore()
+  const server = createHarness({ store, env: {}, quiet: true })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const http = client(`http://127.0.0.1:${server.address().port}`)
+  try {
+    const { token, machineId } = await enroll(store, 'studio')
+    const tok = { 'x-d0m1-token': token }
+    assert.equal((await http('GET', '/api/fleet/dictation')).status, 401)
+    assert.equal((await http('GET', '/api/fleet/dictation', { headers: tok })).status, 404)
+    const blob = share()
+    const put = await http('PUT', '/api/fleet/dictation', { headers: tok, body: { blob } })
+    assert.equal(put.status, 200, put.raw)
+    const got = await http('GET', '/api/fleet/dictation', { headers: tok })
+    assert.equal(got.headers.get('cache-control'), 'private, no-store')
+    assert.deepEqual(got.body, { blob, updatedAt: put.body.updatedAt, by: machineId })
+    assert.equal((await http('GET', '/api/fleet/github', { headers: tok })).status, 404)
+    assert.equal((await http('DELETE', '/api/fleet/dictation', { headers: tok })).status, 204)
+    assert.equal((await http('GET', '/api/fleet/dictation', { headers: tok })).status, 404)
   } finally {
     server.close()
   }

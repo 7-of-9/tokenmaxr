@@ -1,6 +1,8 @@
-// Package fleetshare seals the GitHub sign-in one machine shares with the
-// rest of its fleet through the server (docs/agents/SPEC.md "Fleet GitHub
-// sign-in"). The server stores the blob without opening it: it is encrypted
+// Package fleetshare seals what one machine shares with the rest of its fleet
+// through the server: the GitHub sign-in (docs/agents/SPEC.md "Fleet GitHub
+// sign-in"), and, under a label and so a key of its own, the dictation
+// upload's settings (SealBytes; internal/dictation). The server stores the
+// blob without opening it: it is encrypted
 // with a key derived from the fleet key K. A fleet whose K a machine made is
 // unreadable to the server (it knows only K's fingerprint); on a fleet
 // linked from the browser the server keeps K (escrowed under its
@@ -76,17 +78,21 @@ type Prefs struct {
 }
 
 // key derives the share's AES-256 key from the fleet key.
-func key(k []byte) []byte {
+func key(k []byte) []byte { return keyFor(k, Info) }
+
+// keyFor derives the AES-256 key of the share labelled info from the fleet
+// key: each kind of share has a key of its own.
+func keyFor(k []byte, info string) []byte {
 	m := hmac.New(sha256.New, k)
-	m.Write([]byte(Info))
+	m.Write([]byte(info))
 	return m.Sum(nil)
 }
 
-func aead(k []byte) (cipher.AEAD, error) {
+func aead(k []byte, info string) (cipher.AEAD, error) {
 	if len(k) != 32 {
 		return nil, errors.New("fleet share: the fleet key must be 32 bytes")
 	}
-	b, err := aes.NewCipher(key(k))
+	b, err := aes.NewCipher(keyFor(k, info))
 	if err != nil {
 		return nil, err
 	}
@@ -113,11 +119,18 @@ func Seal(k []byte, s Share) (string, error) {
 	if err := s.valid(); err != nil {
 		return "", err
 	}
-	g, err := aead(k)
+	pt, err := json.Marshal(s)
 	if err != nil {
 		return "", err
 	}
-	pt, err := json.Marshal(s)
+	return SealBytes(k, Info, pt)
+}
+
+// SealBytes encrypts pt under the fleet key k as a share labelled info (the
+// label sets the key and is the associated data), in the blob format the
+// server checks.
+func SealBytes(k []byte, info string, pt []byte) (string, error) {
+	g, err := aead(k, info)
 	if err != nil {
 		return "", err
 	}
@@ -126,34 +139,43 @@ func Seal(k []byte, s Share) (string, error) {
 		return "", err
 	}
 	out := append([]byte(Prefix), nonce...)
-	out = g.Seal(out, nonce, pt, []byte(Info))
+	out = g.Seal(out, nonce, pt, []byte(info))
 	if len(out) > MaxBlob {
 		return "", fmt.Errorf("fleet share: %d bytes, over the server's %d", len(out), MaxBlob)
 	}
 	return base64.StdEncoding.EncodeToString(out), nil
 }
 
-// Open decrypts a blob with the fleet key k.
-func Open(k []byte, blob string) (Share, error) {
-	var s Share
+// OpenBytes decrypts a blob sealed by SealBytes with the same label.
+func OpenBytes(k []byte, info, blob string) ([]byte, error) {
 	if len(blob) > base64.StdEncoding.EncodedLen(MaxBlob) {
-		return s, ErrFormat
+		return nil, ErrFormat
 	}
 	b, err := base64.StdEncoding.DecodeString(blob)
 	if err != nil || len(b) > MaxBlob || len(b) < len(Prefix)+nonceSize || string(b[:len(Prefix)]) != Prefix {
-		return s, ErrFormat
+		return nil, ErrFormat
 	}
-	g, err := aead(k)
+	g, err := aead(k, info)
 	if err != nil {
-		return s, err
+		return nil, err
 	}
 	rest := b[len(Prefix):]
 	if len(rest) < nonceSize+g.Overhead() {
-		return s, ErrFormat
+		return nil, ErrFormat
 	}
-	pt, err := g.Open(nil, rest[:nonceSize], rest[nonceSize:], []byte(Info))
+	pt, err := g.Open(nil, rest[:nonceSize], rest[nonceSize:], []byte(info))
 	if err != nil {
-		return s, ErrOpen
+		return nil, ErrOpen
+	}
+	return pt, nil
+}
+
+// Open decrypts a blob with the fleet key k.
+func Open(k []byte, blob string) (Share, error) {
+	var s Share
+	pt, err := OpenBytes(k, Info, blob)
+	if err != nil {
+		return s, err
 	}
 	if err := json.Unmarshal(pt, &s); err != nil {
 		return Share{}, fmt.Errorf("fleet share: %w", err)

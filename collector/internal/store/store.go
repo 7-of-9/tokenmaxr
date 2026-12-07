@@ -77,6 +77,20 @@ type Config struct {
 	// itself while the fleet's share is withdrawn, so adopting one again
 	// starts from them rather than from the sharer's.
 	GitHubKeptPrefs *KeptPrefs `json:"githubKeptPrefs,omitempty"`
+	// Dictation is this machine's part in sending the owner's dictations to
+	// his voice project (internal/dictation; absent: the defaults).
+	Dictation *DictationConfig `json:"dictation,omitempty"`
+}
+
+// DictationConfig is this machine's part in the dictation upload.
+type DictationConfig struct {
+	// Off: this machine sends no dictations. Set on the machine the upload
+	// settings were dropped on (the voice project's own, which reads its
+	// archive itself).
+	Off bool `json:"off,omitempty"`
+	// Machine is the label its dictations go under (default: the host
+	// name, lowercased).
+	Machine string `json:"machine,omitempty"`
 }
 
 // KeptPrefs are an adopted machine's own choices (GitHubConfig.LocalPrefs)
@@ -284,6 +298,20 @@ type Secrets struct {
 	MachineID string `json:"machineId"`
 	// GitHub is the GitHub publisher's sign-in (absent: not signed in).
 	GitHub *GitHubSecrets `json:"github,omitempty"`
+	// Dictation is where the owner's dictations are sent (absent: nowhere):
+	// dropped on the voice project's machine (Own), which shares it with the
+	// fleet, or adopted from that share.
+	Dictation *DictationSecrets `json:"dictation,omitempty"`
+}
+
+// DictationSecrets are the dictation upload's settings (dictation.Settings);
+// the SAS is a secret.
+type DictationSecrets struct {
+	StorageAccount string `json:"storageAccount"`
+	Container      string `json:"container"`
+	SAS            string `json:"sas"`
+	RecipientPub   string `json:"recipientPub"`
+	Own            bool   `json:"own,omitempty"`
 }
 
 // GitHubSecrets is the GitHub App user token and the user it belongs to. The
@@ -406,6 +434,8 @@ type State struct {
 	AccountHistory AccountHistoryState `json:"accountHistory,omitempty"`
 	// GitHub is the GitHub publisher's progress.
 	GitHub GitHubState `json:"github,omitzero"`
+	// Dictation is the dictation upload's progress (counts and times only).
+	Dictation DictationState `json:"dictation,omitzero"`
 	// Cursors is source -> absolute path -> cursor.
 	Cursors  map[string]map[string]FileCursor `json:"cursors"`
 	Accounts []Interval                       `json:"accounts"`
@@ -688,4 +718,29 @@ type FleetShareState struct {
 // StartRebuild re-reads all history into the GitHub rollup only.
 func (g *GitHubState) StartRebuild() {
 	g.Rebuild, g.RebuildCursors = true, map[string]map[string]FileCursor{}
+}
+
+// DictationState is the dictation upload's progress: what this machine
+// shared with the fleet and when it looked for the fleet's share, when the
+// storage last refused it, and how many it sent. Never a word of a dictation.
+type DictationState struct {
+	// Shared is the fingerprint of the settings this machine shared.
+	Shared   string    `json:"shared,omitempty"`
+	SharedAt time.Time `json:"sharedAt,omitzero"`
+	Polled   time.Time `json:"polled,omitzero"`
+	// LastError is the last failed fleet step, retried after a while.
+	LastError string `json:"lastError,omitempty"`
+	// DropError is why the dropped settings file was not taken (logged once).
+	DropError string `json:"dropError,omitempty"`
+	// DeniedUntil: the storage refused the upload (403); none is tried
+	// before then.
+	DeniedUntil time.Time `json:"deniedUntil,omitzero"`
+	// LoggedAt is when progress was last logged (the backfill logs every
+	// few minutes, not every pass).
+	LoggedAt time.Time `json:"loggedAt,omitzero"`
+	// PassAt is when the last sending pass ran (one at most every
+	// dictationPassEvery, however often the machine ticks).
+	PassAt time.Time `json:"passAt,omitzero"`
+	// Sent counts the dictations sent from this machine.
+	Sent int `json:"sent,omitempty"`
 }

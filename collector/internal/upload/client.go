@@ -294,6 +294,49 @@ func (c *Client) DeleteFleetGitHub(ctx context.Context) error {
 	return err
 }
 
+// fleetDictationPath keeps the fleet's dictation upload settings (SPEC
+// "Dictations"), sealed by the collectors with the fleet key under a label
+// of their own (internal/dictation); the server keeps them as it keeps the
+// GitHub sign-in, without opening them.
+const fleetDictationPath = "/api/fleet/dictation"
+
+// GetFleetDictation returns the fleet's shared dictation settings, or nil
+// when there are none (404).
+func (c *Client) GetFleetDictation(ctx context.Context) (*FleetGitHub, error) {
+	var out FleetGitHub
+	err := c.do(ctx, http.MethodGet, fleetDictationPath, nil, &out)
+	if Code(err) == http.StatusNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if out.Blob == "" {
+		return nil, errors.New("fleet dictation response has no blob")
+	}
+	return &out, nil
+}
+
+// PutFleetDictation shares the sealed dictation settings with the fleet.
+func (c *Client) PutFleetDictation(ctx context.Context, blob string) (FleetGitHubPut, error) {
+	var out FleetGitHubPut
+	body, err := json.Marshal(map[string]string{"blob": blob})
+	if err != nil {
+		return out, err
+	}
+	err = c.do(ctx, http.MethodPut, fleetDictationPath, body, &out)
+	return out, err
+}
+
+// DeleteFleetDictation withdraws the fleet's dictation settings.
+func (c *Client) DeleteFleetDictation(ctx context.Context) error {
+	err := c.do(ctx, http.MethodDelete, fleetDictationPath, nil, nil)
+	if Code(err) == http.StatusNotFound {
+		return nil
+	}
+	return err
+}
+
 // FleetLimits is GET /api/fleet/limits's answer: every account's plan
 // windows, its email and payer, as the dashboard reads them, and which
 // accounts the page tracks (dash.Tracked; the rest are in its Other list).
