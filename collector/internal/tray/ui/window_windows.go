@@ -479,7 +479,15 @@ func (w *mainWindow) select_(hwnd uintptr, sel tray.Action) {
 func (w *mainWindow) do(hwnd uintptr, act tray.Action) {
 	w.mu.Lock()
 	h := w.h
-	res := tray.ClickWindow(&w.st, act)
+	// An account's email is copied off the window's thread (clip.exe).
+	clip := ""
+	res, copied := tray.ClickCopy(&w.st, w.drawn, act, func(t string) error { clip = t; return nil })
+	if clip != "" {
+		go tray.Copy(clip)
+	}
+	if !copied {
+		res = tray.ClickWindow(&w.st, act)
+	}
 	w.mu.Unlock()
 	if res.ArmCopied {
 		pSetTimer.Call(hwnd, timerCopied, uintptr(copiedFor/time.Millisecond), 0)

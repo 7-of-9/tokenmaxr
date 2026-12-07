@@ -122,6 +122,8 @@ type sheet struct {
 	// hot is the cell under the mouse that a click would run: it is lit
 	// alone, not its row (hoverAt).
 	hot rect
+	// row is the index of the row paintRow is drawing, among those drawn.
+	row int
 	// pills are the navigation bar's buttons, sel the row or button under
 	// the mouse or keyboard.
 	pills []pillBox
@@ -557,6 +559,7 @@ func (s *sheet) paint(hwnd uintptr, rows []tray.PanelLine) {
 	head := tray.LineOK
 	y := pad
 	for i, l := range rows {
+		s.row = i
 		rowH := int32(s.m.RowH(l))
 		switch {
 		case i == 0 && l.Header && (l.Kind == tray.LineOK || l.Kind == tray.LineError):
@@ -730,7 +733,7 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 		if p := l.Chips[tray.ChipPayer]; p.Text != "" {
 			x += s.tag(hdc, x, top, p)
 		}
-		s.out(hdc, s.text, x, top, s.fit(hdc, s.text, l.Cells[0], right-x), ink)
+		s.drawName(hdc, l, x, right, top, y, rowH, ink)
 		return
 	case tray.RowFoot:
 		s.out(hdc, s.small, x0, mid(s.small), s.fit(hdc, s.small, l.Text, x1-x0), colOff)
@@ -772,6 +775,38 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 		s.out(hdc, s.symbol, x+s.scale(6), mid(s.symbol), "▾", mark)
 	case tray.FoldClosed:
 		s.out(hdc, s.symbol, x+s.scale(6), mid(s.symbol), "▸", mark)
+	}
+}
+
+// copiedMark follows an account's name just copied.
+const copiedMark = "  copied"
+
+// drawName draws an account row's name from x, cut before right: a cell of
+// its own when it is an email (l.Copy), lit under the mouse, whose click
+// copies the whole address and whose note shows it (owner direction
+// 2026-12-07: "make sure I can copy these email addresses easily"); just
+// copied, "copied" follows it in green.
+func (s *sheet) drawName(hdc uintptr, l tray.PanelLine, x, right, top, y, rowH int32, ink uintptr) {
+	room := right - x
+	if l.Copied {
+		room -= s.span(hdc, s.text, copiedMark)
+	}
+	name := s.fit(hdc, s.text, l.Cells[0], room)
+	w := s.span(hdc, s.text, name)
+	act := tray.ActNone
+	if l.Copy != "" {
+		act = tray.CopyAction(s.row)
+	}
+	box := rect{x - s.scale(5), y, x + w + s.scale(7), y + rowH}
+	if act != tray.ActNone && act == s.sel && box == s.hot {
+		s.round(hdc, box, s.scale(6), colHover, colHover)
+	}
+	s.out(hdc, s.text, x, top, name, ink)
+	if l.Copied {
+		s.out(hdc, s.text, x+w, top, copiedMark, colAccent)
+	}
+	if act != tray.ActNone {
+		s.cells = append(s.cells, cellBox{r: box, act: act, tip: tray.CopyTip(l.Copy)})
 	}
 }
 

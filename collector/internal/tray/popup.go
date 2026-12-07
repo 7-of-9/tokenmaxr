@@ -80,10 +80,12 @@ func (l PanelLine) Clickable() bool {
 // provider row keeps it), and the feedback states: copied, and the Quit
 // and Stop publishing rows waiting for their second click.
 type PopupState struct {
-	Sel       Action
-	Copied    bool
-	QuitArmed bool
-	StopArmed bool
+	Sel    Action
+	Copied bool
+	// CopiedName is the email an account row's name just copied.
+	CopiedName string
+	QuitArmed  bool
+	StopArmed  bool
 }
 
 // PopupView is the rows as drawn for a state: the selected row marked,
@@ -93,6 +95,7 @@ func PopupView(lines []PanelLine, s PopupState) []PanelLine {
 	copy(out, lines)
 	for i := range out {
 		l := &out[i]
+		l.Copied = l.Row == RowAccount && l.Copy != "" && l.Copy == s.CopiedName
 		switch {
 		case l.Action == ActCopyFleet && s.Copied:
 			n := len([]rune(l.Text))
@@ -477,9 +480,24 @@ func ClickPopup(st *PopupState, act Action) PopupClick {
 // ClearCopied drops the "copied" feedback. changed is false if it was
 // already gone.
 func ClearCopied(st *PopupState) (changed bool) {
-	changed = st.Copied
-	st.Copied = false
+	changed = st.Copied || st.CopiedName != ""
+	st.Copied, st.CopiedName = false, ""
 	return changed
+}
+
+// ClickCopy applies a click on an account row's name (CopyAction): put
+// copies its email (Copy) and the row says "copied" for a moment; the
+// window stays. ok is false when act is not such a click.
+func ClickCopy(st *PopupState, rows []PanelLine, act Action, put func(string) error) (res PopupClick, ok bool) {
+	i, ok := act.CopyRow()
+	if !ok {
+		return PopupClick{}, false
+	}
+	if i >= len(rows) || rows[i].Copy == "" || put(rows[i].Copy) != nil {
+		return PopupClick{}, true
+	}
+	st.CopiedName = rows[i].Copy
+	return PopupClick{ArmCopied: true, Redraw: true}, true
 }
 
 // DisarmQuit drops the armed Quit (and Stop publishing) row. The highlight
@@ -526,6 +544,9 @@ func (a Action) String() string {
 	if i, ok := a.OthersToggle(); ok {
 		return "accounts-" + strconv.Itoa(i)
 	}
+	if i, ok := a.CopyRow(); ok {
+		return "copy-" + strconv.Itoa(i)
+	}
 	return "action-" + strconv.Itoa(int(a))
 }
 
@@ -555,6 +576,12 @@ func SheetText(lines []PanelLine, indent string) string {
 			if c.Action != ActNone && c.Action != l.Action {
 				b.WriteString("   [" + c.Text + ": " + c.Action.String() + "]")
 			}
+		}
+		if l.Copy != "" {
+			b.WriteString("   [copy]")
+		}
+		if l.Copied {
+			b.WriteString(" [copied]")
 		}
 		if l.Selected {
 			b.WriteString(" [selected]")

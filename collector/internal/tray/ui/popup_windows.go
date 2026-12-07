@@ -408,7 +408,15 @@ func (p *popup) do(hwnd uintptr, act tray.Action) {
 	}
 	p.mu.Lock()
 	h := p.h
-	res := tray.ClickPopup(&p.st, act)
+	// An account's email is copied off the window's thread (clip.exe).
+	clip := ""
+	res, copied := tray.ClickCopy(&p.st, p.drawn, act, func(t string) error { clip = t; return nil })
+	if clip != "" {
+		go tray.Copy(clip)
+	}
+	if !copied {
+		res = tray.ClickPopup(&p.st, act)
+	}
 	p.mu.Unlock()
 	if res.ArmCopied {
 		pSetTimer.Call(hwnd, timerCopied, uintptr(copiedFor/time.Millisecond), 0)

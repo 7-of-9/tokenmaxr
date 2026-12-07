@@ -73,6 +73,12 @@ type PanelLine struct {
 	// Tall: a RowAccount row with room for its chips' Sub line under them
 	// (every row of a list where one has one, so the rows stay even).
 	Tall bool
+	// Copy is what a click on a RowAccount row's name puts on the
+	// clipboard: the account's whole email, however the row cuts it (owner
+	// direction 2026-12-07: "make sure I can copy these email addresses
+	// easily"). Copied: it was just copied ("copied" shows after it).
+	Copy   string
+	Copied bool
 }
 
 // RowKind is what a line is (PanelLine.Row).

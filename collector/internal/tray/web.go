@@ -327,7 +327,8 @@ func WebRows(w WebSection) []PanelLine {
 			continue
 		}
 		a := w.Accounts[i]
-		l := PanelLine{Text: strings.TrimRight(settingsIndent+text[i], " "), Kind: LineAction, Row: RowAccount, Chips: chips[i], Action: WebSignInAction(i), Tall: tall}
+		l := PanelLine{Text: strings.TrimRight(settingsIndent+text[i], " "), Kind: LineAction, Row: RowAccount, Chips: chips[i], Action: WebSignInAction(i), Tall: tall,
+			Copy: emailToCopy(a.Name)}
 		l.Cells[0] = clip(strings.TrimSpace(a.Name), webCellMax)
 		out = append(out, l)
 	}
@@ -407,6 +408,43 @@ const (
 	othersActMax           = 50
 )
 
+// ActCopyName is the first drawn row's name cell's action; the name of
+// row i (of the rows as drawn) is ActCopyName+i (CopyAction): a click copies
+// its email (ClickCopy).
+const (
+	ActCopyName Action = 3000
+	copyActMax         = 1000
+)
+
+// CopyAction is the action of the name cell of drawn row i.
+func CopyAction(i int) Action {
+	if i < 0 || i >= copyActMax {
+		return ActNone
+	}
+	return ActCopyName + Action(i)
+}
+
+// CopyRow is the drawn row whose name an action copies.
+func (a Action) CopyRow() (i int, ok bool) {
+	if a >= ActCopyName && a < ActCopyName+copyActMax {
+		return int(a - ActCopyName), true
+	}
+	return 0, false
+}
+
+// emailToCopy is an account's name as a click on it copies it: an email
+// whole; nothing for a name that is not one ("account 1a2b3c4d").
+func emailToCopy(name string) string {
+	name = strings.TrimSpace(name)
+	if !strings.Contains(name, "@") || strings.ContainsAny(name, " \t\n") {
+		return ""
+	}
+	return name
+}
+
+// CopyTip is the note on an account's name.
+func CopyTip(email string) string { return email + " · click to copy" }
+
 // OthersAction is the action of Others[i]'s row.
 func OthersAction(i int) Action {
 	if i < 0 || i >= othersActMax {
@@ -461,7 +499,8 @@ func OtherRows(w WebSection, provider string) []PanelLine {
 				continue
 			}
 			a := p.Accounts[i]
-			l := PanelLine{Text: strings.TrimRight(settingsIndent+text[i], " "), Kind: LineDim, Row: RowAccount, Chips: a.Summary.chips()}
+			l := PanelLine{Text: strings.TrimRight(settingsIndent+text[i], " "), Kind: LineDim, Row: RowAccount, Chips: a.Summary.chips(),
+				Copy: emailToCopy(a.Name)}
 			l.Cells[0] = clip(strings.TrimSpace(a.Name), webCellMax)
 			out = append(out, l)
 		}

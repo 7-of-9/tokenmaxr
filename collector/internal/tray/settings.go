@@ -111,5 +111,6 @@ func (a Action) Stays() bool {
 		return true
 	}
 	_, other := a.OthersToggle()
-	return other
+	_, name := a.CopyRow()
+	return other || name
 }

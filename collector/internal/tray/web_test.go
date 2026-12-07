@@ -49,9 +49,9 @@ func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 	text := SheetText(rows, "")
 	want := strings.Join([]string{
 		"Claude ▼   8 h ago   +787K  │   24h 194M   30d 13.5B   [click: claude-accounts]",
-		"  a@example.com   [action: claude-sign-in-0]",
-		"  b@example.com   [action: claude-sign-in-1]",
-		"  c@example.com   sign in console   sign in web   [action: claude-sign-in-2]   [sign in console: claude-console-2]",
+		"  a@example.com   [action: claude-sign-in-0]   [copy]",
+		"  b@example.com   [action: claude-sign-in-1]   [copy]",
+		"  c@example.com   sign in console   sign in web   [action: claude-sign-in-2]   [sign in console: claude-console-2]   [copy]",
 		"OpenAI     9 h ago      +5  │   24h    5   30d     5",
 	}, "\n")
 	if !strings.Contains(text, want) {
@@ -102,7 +102,7 @@ func TestWebRowsWithoutAClaudeRow(t *testing.T) {
 	in.Providers = nil
 	in.Web.Error = "The sign-in window did not open: no browser"
 	text := SheetText(Popup(Evaluate(in)), "")
-	want := "----\nClaude accounts ▼   [action: claude-accounts]\n  a@example.com   [action: claude-sign-in-0]\n"
+	want := "----\nClaude accounts ▼   [action: claude-accounts]\n  a@example.com   [action: claude-sign-in-0]   [copy]\n"
 	if !strings.Contains(text, want) || !strings.Contains(text, "  The sign-in window did not open: no browser\n") {
 		t.Fatalf("rows:\n%s", text)
 	}
@@ -244,5 +244,61 @@ func TestMetricsNav(t *testing.T) {
 	m.Nav = 0
 	if m.RowH(rows[0]) != 24+m.HeaderH() || m.Brand(rows).Rows != 3 {
 		t.Fatalf("branded header: %d, %+v", m.RowH(rows[0]), m.Brand(rows))
+	}
+}
+
+// TestCopyEmail: a click on an account's name copies its whole email,
+// however long, the row says "copied" until the timer clears it, and the
+// window stays; a name that is not an email copies nothing.
+func TestCopyEmail(t *testing.T) {
+	long := "a-very-long-relay-address-0123456789@privaterelay.example.com"
+	in := webInput()
+	in.Web.Accounts[0].Name = long
+	in.Web.Accounts[1].Name = "account 1a2b3c4d"
+	rows := Popup(Evaluate(in))
+	idx := map[string]int{}
+	for i, l := range rows {
+		if l.Row == RowAccount {
+			idx[l.Cells[0]] = i
+		}
+	}
+	i, ok := idx[clip(long, webCellMax)]
+	if !ok || rows[i].Copy != long {
+		t.Fatalf("the long email's row: %+v", rows)
+	}
+	if j := idx["account 1a2b3c4d"]; rows[j].Copy != "" {
+		t.Fatalf("a name that is not an email copies %q", rows[j].Copy)
+	}
+	var st PopupState
+	var got []string
+	put := func(s string) error { got = append(got, s); return nil }
+	res, ok := ClickCopy(&st, rows, CopyAction(i), put)
+	if !ok || !res.ArmCopied || !res.Redraw || res.Close || res.Run != ActNone || len(got) != 1 || got[0] != long || !CopyAction(i).Stays() {
+		t.Fatalf("copy: %+v %v %q", res, ok, got)
+	}
+	view := PopupView(rows, st)
+	if !view[i].Copied || !strings.Contains(SheetText(view[i:i+1], ""), "[copy] [copied]") {
+		t.Fatalf("not marked copied: %+v", view[i])
+	}
+	for k, l := range view {
+		if k != i && l.Copied {
+			t.Fatalf("another row marked copied: %+v", l)
+		}
+	}
+	if !ClearCopied(&st) || PopupView(rows, st)[i].Copied {
+		t.Fatal("copied not cleared")
+	}
+	// Not a copy click; a row with nothing to copy; a row past the end.
+	if _, ok := ClickCopy(&st, rows, WebSignInAction(0), put); ok {
+		t.Fatal("a sign-in click taken for a copy")
+	}
+	if res, ok := ClickCopy(&st, rows, CopyAction(0), put); !ok || res.ArmCopied || len(got) != 1 {
+		t.Fatalf("copied a row with no email: %+v %q", res, got)
+	}
+	if res, ok := ClickCopy(&st, rows, CopyAction(len(rows)+5), put); !ok || res.ArmCopied {
+		t.Fatalf("copied past the rows: %+v", res)
+	}
+	if CopyAction(3).String() != "copy-3" {
+		t.Fatal(CopyAction(3).String())
 	}
 }
