@@ -128,6 +128,9 @@ type Credit struct {
 	// ExpiresAt: unused credit lapses then and the next one is granted.
 	ExpiresAt  *time.Time
 	ObservedAt time.Time
+	// Machine is the machine whose Chrome read what is left from the
+	// Console (its row's detail, collector 0.4.59); "" when not said.
+	Machine string
 	// Monthly: the plan's monthly credit as claude.ai's billing page shows
 	// it (scope "monthly"): Remaining is the month's amount, not what is
 	// left of it.
@@ -530,14 +533,21 @@ func apiCredit(rows []Row, now time.Time) *Credit {
 	left, hasLeft := newestRow(filterRows(credits, func(r Row) bool { return r.Scope == "left" }))
 	signedOutSince := hasMonthly && monthly.Status == "console-signed-out" &&
 		(!hasLeft || timeOrZero(monthly.ObservedAt).Sub(timeOrZero(left.ObservedAt)) > ReaderStaleAfter)
+	// The newest word on what is left is a machine's Console saying it is no
+	// longer this account's (collector 0.4.59), and no machine's has read it
+	// since.
+	leftGone := hasLeft && left.Status == "console-signed-out"
 	var shown *Credit
-	if hasLeft && !signedOutSince {
+	if hasLeft && !signedOutSince && !leftGone {
 		shown = creditOf(left, now)
 	}
 	if shown == nil {
 		if r, ok := newestRow(filterRows(credits, func(r Row) bool { return r.Scope != "left" })); ok {
 			shown = creditOf(r, now)
 		}
+	}
+	if shown != nil && (leftGone || signedOutSince) {
+		shown.ConsoleSignedOut = true
 	}
 	if shown != nil && !shown.Monthly && hasMonthly && monthly.Remaining != nil && finite(*monthly.Remaining) && *monthly.Remaining > 0 {
 		shown.Plan = &CreditPlan{Amount: int64(math.Round(*monthly.Remaining))}
@@ -558,6 +568,9 @@ func creditOf(r Row, now time.Time) *Credit {
 	}
 	c := &Credit{Key: r.ID, Remaining: int64(math.Round(*r.Remaining)), Currency: "USD", ExpiresAt: expires, ObservedAt: timeOrZero(r.ObservedAt),
 		Monthly: r.Scope == "monthly", ConsoleSignedOut: r.Scope == "monthly" && r.Status == "console-signed-out"}
+	if r.Scope == "left" {
+		c.Machine = strings.TrimSpace(r.Detail)
+	}
 	if r.Total != nil && finite(*r.Total) && *r.Total >= *r.Remaining {
 		t := int64(math.Round(*r.Total))
 		c.Total = &t

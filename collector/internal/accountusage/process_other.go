@@ -69,3 +69,15 @@ func closeBrowserWindows(profile string) bool {
 	}
 	return syscall.Kill(pid, syscall.SIGTERM) == nil
 }
+
+// detachCommand starts cmd in a session of its own, so it outlives the app
+// (the Chrome link).
+func detachCommand(cmd *exec.Cmd, _ bool) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
+
+// pidRunning reports whether process pid runs.
+func pidRunning(pid int) bool {
+	p, err := os.FindProcess(pid)
+	return err == nil && p.Signal(syscall.Signal(0)) == nil
+}

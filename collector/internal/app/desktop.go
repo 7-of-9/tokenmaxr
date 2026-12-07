@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/7-of-9/tokenmaxr/collector/internal/autostart"
@@ -141,6 +142,9 @@ type Desktop struct {
 	web       []webAccount
 	webClosed bool
 	webErr    string
+	// chromeFast is until when (Unix ns) the owner's Chrome is read every
+	// few seconds: after a sign-in opened there from the app.
+	chromeFast atomic.Int64
 	// othersOpen are the other providers whose accounts show (closed until
 	// clicked).
 	othersOpen map[string]bool
@@ -217,7 +221,7 @@ func (a *App) Desktop(ctx context.Context, o DesktopOptions) error {
 	go func() { defer wg.Done(); d.collect() }()
 	go func() { defer wg.Done(); d.watch() }()
 	go d.netWatch(defaultNetWatcher())
-	go d.watchSignIns()
+	go d.watchChrome()
 	if !o.Watchdog && a.needsFirstRunSettings() {
 		// Publishing nowhere yet: show the GitHub sign-in once.
 		a.markFirstRunSettings()
@@ -846,6 +850,7 @@ func (d *Desktop) draw() {
 	in.TickEvery, in.NextTick = d.every(in.Pinned), d.next
 	in.Settings.Open, in.Settings.Error = d.settingsOpen, d.settingsErr
 	in.Web.Open, in.Web.Error = !d.webClosed, d.webErr
+	in.Web.Here, in.Web.HereWeb, in.Web.HereConsole, in.Web.Chrome = d.chromeHere()
 	in.Web.OthersOpen = maps.Clone(d.othersOpen)
 	panel := d.panel
 	u := d.ui

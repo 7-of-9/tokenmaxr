@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
 	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
+	"github.com/7-of-9/tokenmaxr/collector/internal/tray"
 )
 
 // The claude-web commands: the owner's side of the Claude website reading
@@ -158,39 +160,31 @@ func plural(n int) string {
 	return "s"
 }
 
-// claudeSignIns is the settings page's view of this machine's Claude
-// sign-ins.
+// claudeSignIns is the settings page's view of the owner's Chrome here,
+// where claude.ai and the Console are signed in and read (collector 0.4.59;
+// owner direction 2026-12-07: "main profile only"): how the link to it
+// stands, the accounts it is signed in to, and the resets held.
 type claudeSignIns struct {
-	// Browser: Chrome or Edge is installed, so a sign-in can be added.
-	Browser  bool               `json:"browser"`
-	Profiles []claudeSignInView `json:"profiles"`
+	// Chrome is "ok", "off" (its remote debugging is off), "asking" or
+	// "refused".
+	Chrome  string `json:"chrome"`
+	Web     string `json:"web,omitempty"`
+	Console string `json:"console,omitempty"`
+	ReadAt  string `json:"readAt,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Resets  string `json:"resets,omitempty"`
 }
 
-type claudeSignInView struct {
-	Slot      int    `json:"slot"`
-	Email     string `json:"email,omitempty"`
-	State     string `json:"state"`
-	Error     string `json:"error,omitempty"`
-	ReadAt    string `json:"readAt,omitempty"`
-	AttemptAt string `json:"attemptAt,omitempty"`
-	Resets    string `json:"resets,omitempty"`
-}
+var chromeStateNames = map[tray.ChromeState]string{tray.ChromeOK: "ok", tray.ChromeOff: "off", tray.ChromeAsking: "asking", tray.ChromeRefused: "refused", tray.ChromeLost: "lost"}
 
 func (a *App) claudeSignIns() claudeSignIns {
-	browser := paths.Browser(a.Home)
-	v := claudeSignIns{Browser: accountusage.FindBrowser(filepath.Join(browser, "claude")) != "", Profiles: []claudeSignInView{}}
-	readings := accountusage.ReadClaudeWeb(paths.ClaudeSite(a.Home))
-	for _, p := range accountusage.ClaudeProfiles(browser) {
-		x := claudeSignInView{Slot: p.Slot, Email: p.Email, State: p.State, Error: p.Error, ReadAt: rfc(p.ReadAt), AttemptAt: rfc(p.AttemptAt)}
-		switch {
-		case p.InUse:
-			x.State = "window-open"
-		case x.State == "":
-			x.State = "new"
-		}
+	m := accountusage.ReadMainChrome(paths.MainChrome(a.Home))
+	v := claudeSignIns{Chrome: chromeStateNames[chromeState(paths.ChromeLink(a.Home))], Error: m.Error, ReadAt: rfc(m.ReadAt)}
+	if m.Web == accountusage.ReaderOK {
+		v.Web = m.Email
 		var held []string
-		for _, r := range readings {
-			if r.AccountUUID != p.AccountUUID || r.Reader == accountusage.ReaderRemoved {
+		for _, r := range accountusage.ReadClaudeWeb(paths.ClaudeSite(a.Home)) {
+			if r.AccountUUID != m.Account || r.Reader == accountusage.ReaderRemoved {
 				continue
 			}
 			for _, k := range r.Resets {
@@ -199,34 +193,63 @@ func (a *App) claudeSignIns() claudeSignIns {
 				}
 			}
 		}
-		switch {
-		case p.ReadAt.IsZero():
-		case len(held) == 0:
-			x.Resets = "no unused limit resets"
-		default:
-			x.Resets = strings.Join(held, ", ")
+		v.Resets = "no unused limit resets"
+		if len(held) > 0 {
+			v.Resets = strings.Join(held, ", ")
 		}
-		v.Profiles = append(v.Profiles, x)
+	}
+	if m.Console == accountusage.ConsoleOK {
+		v.Console = m.ConsoleEmail
 	}
 	return v
 }
 
-// claudeSignInAction is the settings page's Sign in again, Remove and Read
-// now.
-func (a *App) claudeSignInAction(ctx context.Context, action string, slot int) error {
-	browser := paths.Browser(a.Home)
+// chromeFastFile marks a sign-in opened in Chrome by another process (a
+// dashboard link, the settings page): the app reads Chrome every few
+// seconds for chromeFastFor after its time.
+func chromeFastFile(home string) string { return filepath.Join(paths.Quota(home), "chrome-fast") }
+
+// markChromeFast says a sign-in was just opened in Chrome.
+func (a *App) markChromeFast() {
+	os.MkdirAll(paths.Quota(a.Home), 0o700)
+	os.WriteFile(chromeFastFile(a.Home), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
+}
+
+// claudeSignInAction is the settings page's buttons: claude.ai's sign-in
+// (or its usage page when Chrome here is signed in there), the Console's
+// (or its billing page), and Chrome's remote-debugging switch (or Chrome
+// asked again after a refusal), each opened in Chrome here.
+func (a *App) claudeSignInAction(action string) error {
+	m := accountusage.ReadMainChrome(paths.MainChrome(a.Home))
+	address, fast := "", false
 	switch action {
-	case "login":
-		return accountusage.SignInClaudeProfile(browser, slot, false)
-	case "remove":
-		return accountusage.RemoveClaudeProfile(browser, paths.ClaudeSite(a.Home), slot, a.Now())
+	case "web":
+		address, fast = accountusage.ClaudeWebLoginPage(), true
+		if m.Web == accountusage.ReaderOK {
+			address, fast = accountusage.ClaudeWebUsagePage(), false
+		}
+	case "console":
+		address, fast = accountusage.ClaudeConsoleLoginPage(), true
+		if m.Console == accountusage.ConsoleOK {
+			address, fast = accountusage.ClaudeConsoleBillingPage(), false
+		}
+	case "chrome":
+		if s := chromeState(paths.ChromeLink(a.Home)); s == tray.ChromeRefused || s == tray.ChromeLost {
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			return accountusage.StartChromeLink(exe, a.Home, paths.ChromeLink(a.Home), true)
+		}
+		address = accountusage.ChromeDebugSwitch
+	default:
+		return errors.New("unknown action")
 	}
-	p, err := accountusage.ClaudeProfileFor(browser, slot)
-	if err != nil {
+	if err := accountusage.OpenInChrome(address); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
-	_, err = accountusage.RefreshClaudeWeb(ctx, p.Dir, paths.ClaudeSite(a.Home), a.Now())
-	return err
+	if fast {
+		a.markChromeFast()
+	}
+	return nil
 }

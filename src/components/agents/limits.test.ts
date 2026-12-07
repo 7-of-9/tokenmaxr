@@ -509,6 +509,13 @@ console.log('limits.test.ts: ok')
   assert.deepEqual([before.credit?.remaining, before.credit?.monthly], [12345, false])
   const [never] = buildAccounts([week, month('console-signed-out', -H)], NOW)
   assert.deepEqual([never.credit?.remaining, never.credit?.consoleSignedOut], [20000, true])
+  // The machine whose Console said what is left now holds another account there (collector 0.4.59): its last
+  // figures come marked, and the page asks for the Console; a later reading on any machine speaks again.
+  const gone: LimitRow = { ...left, status: 'console-signed-out', observedAt: iso(-H / 2) }
+  const [goneNow] = buildAccounts([week, month('', -H), gone], NOW)
+  assert.deepEqual([goneNow.credit?.remaining, goneNow.credit?.monthly, goneNow.credit?.consoleSignedOut], [20000, true, true])
+  const [readAgain] = buildAccounts([week, month('', -H), gone, { ...left, id: '3'.repeat(32), observedAt: iso(-H / 4) }], NOW)
+  assert.deepEqual([readAgain.credit?.remaining, readAgain.credit?.monthly, readAgain.credit?.consoleSignedOut], [12345, false, false])
   assert.deepEqual([account.scoped.length, account.state, account.week?.used], [0, 'ready', 40])
   assert.equal(money(19999, 'USD'), '$199.99')
   assert.equal(money(20000, 'USD'), '$200')

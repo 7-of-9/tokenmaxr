@@ -506,6 +506,35 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 		writeReader(profile, r)
 		return nil, nil
 	}
+	out, orgs, err := writeSiteReadings(outDir, site, at)
+	if err != nil {
+		return nil, err
+	}
+	// What this profile read before and reads no more: another account
+	// signed in here, or an organisation the account has left.
+	if prev.AccountUUID != "" && prev.AccountUUID != site.account {
+		markReadings(outDir, prev.AccountUUID, prev.Orgs, ReaderRemoved, at)
+	} else if gone := missing(prev.Orgs, orgs); len(gone) > 0 {
+		markReadings(outDir, site.account, gone, ReaderRemoved, at)
+	}
+	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at, For: prev.For,
+		UsageQuery: prev.UsageQuery, Console: consoleState(out), ConsoleReadAt: r.ConsoleReadAt}
+	if s := sessionState(site.console); s != "" {
+		// The session's own answer, whoever's credit it holds: a profile
+		// signed in to the Console is asked again at its next reading.
+		r.Console = s
+	}
+	if site.query != "" {
+		r.UsageQuery = site.query
+	}
+	writeReader(profile, r)
+	return out, nil
+}
+
+// writeSiteReadings keeps, in outDir, a reading of each of site's
+// organisations made at at: what it found, the last credit and Console
+// answer standing where this reading had none.
+func writeSiteReadings(outDir string, site *claudeSite, at time.Time) ([]ClaudeWebReading, []string, error) {
 	var out []ClaudeWebReading
 	var orgs []string
 	for _, page := range site.pages {
@@ -528,33 +557,15 @@ func refreshClaudeWeb(ctx context.Context, profile, outDir string, now time.Time
 		}
 		b, err := json.Marshal(reading)
 		if err != nil {
-			return nil, errors.New("the Claude website reading could not be encoded")
+			return nil, nil, errors.New("the Claude website reading could not be encoded")
 		}
 		if err := writeAtomic(file, append(b, '\n')); err != nil {
-			return nil, errors.New("could not write the Claude website reading")
+			return nil, nil, errors.New("could not write the Claude website reading")
 		}
 		out = append(out, reading)
 		orgs = append(orgs, page.org)
 	}
-	// What this profile read before and reads no more: another account
-	// signed in here, or an organisation the account has left.
-	if prev.AccountUUID != "" && prev.AccountUUID != site.account {
-		markReadings(outDir, prev.AccountUUID, prev.Orgs, ReaderRemoved, at)
-	} else if gone := missing(prev.Orgs, orgs); len(gone) > 0 {
-		markReadings(outDir, site.account, gone, ReaderRemoved, at)
-	}
-	r = ClaudeReader{AccountUUID: site.account, Email: site.email, Orgs: orgs, State: ReaderOK, AttemptAt: at, ReadAt: at, For: prev.For,
-		UsageQuery: prev.UsageQuery, Console: consoleState(out), ConsoleReadAt: r.ConsoleReadAt}
-	if s := sessionState(site.console); s != "" {
-		// The session's own answer, whoever's credit it holds: a profile
-		// signed in to the Console is asked again at its next reading.
-		r.Console = s
-	}
-	if site.query != "" {
-		r.UsageQuery = site.query
-	}
-	writeReader(profile, r)
-	return out, nil
+	return out, orgs, nil
 }
 
 func missing(was, now []string) []string {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,12 +48,12 @@ func quotaEvery(provider string, every time.Duration, st *store.State, now time.
 	return every
 }
 
-// claudeSite is the reading of the Claude website's usage page: the unused
-// limit resets each account holds, which Anthropic lists nowhere else
-// (accountusage/claude_web*.go). Each of the collector's Claude browser
-// profiles keeps its own hourly turn (owner direction 2026-12-03), so the
-// round looks every minute for one that is due; it runs only once a
-// profile has been set up ("claude-web add").
+// claudeSite is the reading of claude.ai and the Console in the owner's own
+// Chrome (accountusage/chrome_main.go; owner direction 2026-12-07: "main
+// profile only"): the unused limit resets of the account signed in there,
+// which Anthropic lists nowhere else, and what is left of its API credit.
+// Every minute while the link to Chrome is open (owner direction
+// 2026-12-07: "probing ... every fucking minute"); nothing without it.
 const (
 	claudeSite      = "anthropic-site"
 	claudeSiteEvery = time.Minute
@@ -76,7 +75,7 @@ var errQuotaNotInUse = errors.New("not in use")
 
 func quietQuotaErr(err error) bool {
 	return errors.Is(err, errQuotaNotInUse) || errors.Is(err, accountusage.ErrNoClaude) || errors.Is(err, accountusage.ErrNoWebSignIn) ||
-		errors.Is(err, accountusage.ErrNoClaudeUsage) ||
+		errors.Is(err, accountusage.ErrNoClaudeUsage) || errors.Is(err, accountusage.ErrNoChromeLink) ||
 		errors.Is(err, accountusage.ErrNothingDue) ||
 		errors.Is(err, accountusage.ErrNoGrok) || errors.Is(err, accountusage.ErrNoClient)
 }
@@ -102,7 +101,8 @@ func (a *App) refreshQuotaWithClient(ctx context.Context, provider string) error
 		}
 		return accountusage.RefreshCodex(ctx, a.UserHome, a.CodexHome, paths.CodexQuota(a.Home), a.Now())
 	case claudeSite:
-		return accountusage.RefreshClaudeWebAll(ctx, paths.Browser(a.Home), paths.ClaudeSite(a.Home), a.Now())
+		_, err := accountusage.RefreshMainChrome(ctx, paths.ChromeLink(a.Home), paths.MainChrome(a.Home), paths.ClaudeSite(a.Home), a.Now())
+		return err
 	case model.ProviderXAI:
 		if !exists(filepath.Join(a.UserHome, ".grok", "logs")) {
 			return errQuotaNotInUse
@@ -139,24 +139,13 @@ func (a *App) refreshQuotas(ctx context.Context, cfg *store.Config, st *store.St
 		if !cfg.SourceEnabled(p.source) {
 			continue
 		}
-		closed := false
-		if p.provider == claudeSite {
-			profiles := accountusage.ClaudeProfiles(paths.Browser(a.Home))
-			// Not stamped until it is set up, so the first reading follows
-			// the sign-in at once.
-			if len(profiles) == 0 {
-				continue
-			}
-			// A window closed since its profile's last reading is read in
-			// the round the app asks for when it sees the window close
-			// (Desktop.watchSignIns), not in the next minute's (seen
-			// 2026-12-05: the round came 3 s after the close and left the
-			// reading to the next).
-			closed = slices.ContainsFunc(profiles, func(c accountusage.ClaudeProfile) bool {
-				return c.SignInAt.After(c.AttemptAt) && !c.InUse
-			})
+		if p.provider == claudeSite && accountusage.ChromeLinkStatus(paths.ChromeLink(a.Home)).State != accountusage.LinkOpen &&
+			!accountusage.ReadMainChrome(paths.MainChrome(a.Home)).Retired.IsZero() {
+			// Not stamped while there is no link, so the first reading
+			// follows its opening at once.
+			continue
 		}
-		if last := st.QuotaRefreshed[p.provider]; !closed && !last.IsZero() && now.Sub(last) < quotaEvery(p.provider, p.every, st, now) && !last.After(now) {
+		if last := st.QuotaRefreshed[p.provider]; !last.IsZero() && now.Sub(last) < quotaEvery(p.provider, p.every, st, now) && !last.After(now) {
 			continue
 		}
 		st.QuotaRefreshed[p.provider] = now

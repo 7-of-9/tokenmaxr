@@ -40,12 +40,14 @@
     </section>
 
     <section class="card" id="cl">
-      <div class="head"><h2>Claude limit resets</h2><span class="badge" id="cl-badge"></span></div>
-      <p class="lead">Anthropic lists the limit resets an account holds only on claude.ai. Each Claude account gets a browser profile of its own here, signed in once; about once an hour tokenmaxr opens its usage page out of sight and reads the list. It clicks nothing and never uses a reset. Any of your machines can hold any account: the dashboard shows which one reads each.</p>
+      <div class="head"><h2>Claude sign-ins</h2><span class="badge" id="cl-badge"></span></div>
+      <p class="lead">tokenmaxr reads claude.ai (the resets an account holds) and the Claude Console (what is left of the plan's API credit) in your own Chrome here, for whichever account it is signed in to. Chrome holds one account per site, so each account is signed in on a machine of its own. About once a minute it reads both in two invisible tabs and closes them; it clicks nothing and never uses a reset. Chrome's remote debugging must be on (chrome://inspect/#remote-debugging); Chrome asks to allow it once each time it starts.</p>
       <ul class="cl-list" id="cl-list"></ul>
-      <p class="hint" id="cl-none" hidden>Chrome or Edge is needed for this.</p>
+      <p class="hint" id="cl-none" hidden></p>
       <div class="row">
-        <button class="primary" id="cl-add">Add a Claude account…</button>
+        <button class="primary" id="cl-web">Sign in to claude.ai…</button>
+        <button id="cl-console">Sign in to the Console…</button>
+        <button id="cl-chrome" hidden>Turn on remote debugging…</button>
       </div>
     </section>
 

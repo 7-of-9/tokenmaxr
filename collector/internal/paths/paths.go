@@ -120,6 +120,13 @@ func ClaudeQuota(home string) string { return filepath.Join(Quota(home), "claude
 func Browser(home string) string    { return filepath.Join(home, "browser") }
 func ClaudeSite(home string) string { return filepath.Join(Quota(home), "claude-site") }
 
+// ChromeLink is the state of the link to the owner's own Chrome, and
+// MainChrome what its last reading found (accountusage/chrome_*.go; since
+// 0.4.59 claude.ai and the Console are read there, not in Browser's
+// profiles).
+func ChromeLink(home string) string { return filepath.Join(home, "chrome-link.json") }
+func MainChrome(home string) string { return filepath.Join(Quota(home), "main-chrome.json") }
+
 // Rollup is the full-history daily totals the GitHub publisher reads
 // (internal/rollup).
 func Rollup(home string) string { return filepath.Join(home, "rollup.json") }

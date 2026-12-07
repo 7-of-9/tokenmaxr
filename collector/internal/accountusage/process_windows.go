@@ -183,3 +183,26 @@ func commandLine(pid uint32) string {
 	}
 	return ""
 }
+
+// detachCommand starts cmd apart from this process: no window, its own
+// process group, and out of this process's job where the job allows it, so
+// it outlives the app (the Chrome link).
+func detachCommand(cmd *exec.Cmd, leaveJob bool) {
+	const breakaway, newGroup = 0x01000000, 0x00000200
+	flags := uint32(0x08000000 | newGroup)
+	if leaveJob {
+		flags |= breakaway
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: flags}
+}
+
+// pidRunning reports whether process pid runs.
+func pidRunning(pid int) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	var code uint32
+	return windows.GetExitCodeProcess(h, &code) == nil && code == stillActive
+}

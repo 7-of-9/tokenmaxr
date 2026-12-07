@@ -543,17 +543,24 @@ func TestClaudeSiteResets(t *testing.T) {
 	for _, c := range []string{
 		fmt.Sprintf(`{"state":"ok","remaining":300,"granted":200,"observedAt":%q}`, seen.Format(time.RFC3339)),
 		fmt.Sprintf(`{"state":"ok","remaining":1,"granted":2,"observedAt":%q}`, now.Add(-30*24*time.Hour).Format(time.RFC3339)),
-		fmt.Sprintf(`{"state":"signed-out","remaining":1,"granted":2,"observedAt":%q}`, seen.Format(time.RFC3339)),
 	} {
 		if credits = left(c); len(credits) != 0 {
 			t.Fatalf("%s: %+v", c, credits)
 		}
 	}
+	// The Console here is no longer this account's (collector 0.4.59): its
+	// last figures, marked signed out, from this machine, at the time that
+	// was first seen.
+	credits = left(fmt.Sprintf(`{"state":"signed-out","remaining":12345,"granted":20000,"observedAt":%q}`, seen.Format(time.RFC3339)))
+	if len(credits) != 1 || credits[0].Status != CreditConsoleSignedOut || credits[0].Detail != "Studio PC" || !credits[0].ObservedAt.Equal(seen) || *credits[0].Remaining != 12345 {
+		t.Fatalf("signed out here: %+v", credits)
+	}
 }
 
-// A sign-in started from the dashboard that reads nothing yet says, on the
-// dashboard's line, how it stands, with the id the reading will have.
-func TestSignInRows(t *testing.T) {
+// TestNoSignInWindowRows: the per-account profiles' sign-in windows no
+// longer speak for any line (collector 0.4.59: claude.ai is read in the
+// owner's own Chrome); a reading's own row still does.
+func TestNoSignInWindowRows(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	hash := func(p, id string) string { return "a_" + id }
 	home, site, browser := t.TempDir(), t.TempDir(), t.TempDir()
@@ -587,20 +594,7 @@ func TestSignInRows(t *testing.T) {
 			readers = append(readers, r)
 		}
 	}
-	if len(readers) != 2 {
+	if len(readers) != 1 || readers[0].Acct != "a_acct-2" || readers[0].Status != "ok" || readers[0].Detail != "Studio PC" {
 		t.Fatalf("reader rows: %+v", readers)
-	}
-	got := map[string]model.LimitSnapshot{}
-	for _, r := range readers {
-		got[r.Acct] = r
-	}
-	if r := got["a_acct-2"]; r.Status != "ok" {
-		t.Fatalf("the reading's own row: %+v", r)
-	}
-	r := got["a_acct-9"]
-	want := orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, "a_acct-9", "a_org|org-9", "resets", ReaderScope+"|Studio PC")
-	if r.ID != want || r.Status != accountusage.ReaderBlocked || r.Org != check.Org || r.OrgKind != "personal" || r.Label != "x@example.com" ||
-		r.Detail != "Studio PC" || r.Count == nil || *r.Count != 0 || !r.ObservedAt.Equal(now.Add(-time.Minute)) {
-		t.Fatalf("the sign-in's row: %+v", r)
 	}
 }

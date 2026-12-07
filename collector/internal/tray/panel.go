@@ -70,6 +70,9 @@ type PanelLine struct {
 	// (AccountSummary; ChipPayer, ...), empty when unknown: an array, so
 	// lines stay comparable.
 	Chips [MaxChips]Chip
+	// Tall: a RowAccount row with room for its chips' Sub line under them
+	// (every row of a list where one has one, so the rows stay even).
+	Tall bool
 }
 
 // RowKind is what a line is (PanelLine.Row).

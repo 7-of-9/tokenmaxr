@@ -2,9 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -332,28 +329,3 @@ func TestWebAccountsBeingReadHere(t *testing.T) {
 	}
 }
 
-// The windows the app watches: open since the last reading, or closed with
-// the reading still to run; a profile read since its window was opened is
-// neither.
-func TestOpenSignIns(t *testing.T) {
-	dir := t.TempDir()
-	now := time.Now().UTC().Truncate(time.Second)
-	write := func(slot int, r accountusage.ClaudeReader) {
-		p := filepath.Join(dir, "claude")
-		if slot > 1 {
-			p += "-" + strconv.Itoa(slot)
-		}
-		if err := os.MkdirAll(p, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		os.WriteFile(filepath.Join(p, "tokenmaxr-browser.txt"), []byte("chrome\n"), 0o600)
-		b, _ := json.Marshal(r)
-		os.WriteFile(filepath.Join(p, "tokenmaxr-reader.json"), b, 0o600)
-	}
-	write(1, accountusage.ClaudeReader{SignInAt: now, AttemptAt: now.Add(-time.Hour)})
-	write(2, accountusage.ClaudeReader{SignInAt: now.Add(-time.Hour), AttemptAt: now})
-	open, due := openSignIns(dir)
-	if len(open) != 0 || !due[1] || due[2] || len(due) != 1 {
-		t.Fatalf("open %v, due %v", open, due)
-	}
-}

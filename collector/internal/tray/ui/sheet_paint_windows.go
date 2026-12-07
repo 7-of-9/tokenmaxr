@@ -355,7 +355,7 @@ func (s *sheet) measure(hwnd uintptr, rows []tray.PanelLine) bool {
 	// The first row is the bar, which starts at the sheet's top edge, and
 	// the air under it.
 	s.m = tray.Metrics{Pad: int(pad), LineH: int(lineH), RuleH: int(s.scale(17)), ActionH: int(lineH + s.scale(8)),
-		CharW: charW, Nav: int(s.bandH + s.scale(14) - pad)}
+		CharW: charW, Nav: int(s.bandH + s.scale(14) - pad), SubH: int(s.small.height)}
 	s.closeSize = lineH
 	w, h := 2*pad+int32(math.Ceil(charW*tray.StyledCols)), int32(s.m.Height(rows))
 	if s.wide > 0 && s.wideDPI > 0 {
@@ -696,24 +696,32 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 		// One line (owner direction 2026-12-05): the payer's tag and the
 		// name, then the API cell and the resets cell in columns as wide as
 		// the widest of the rows (owner direction 2026-12-07: two cells, one
-		// per sign-in, and nothing about where it is signed in). The resets
-		// are a purple reset icon and Fable's count, then a green one and the
-		// rest's, each in a column of its own so the counts line up.
-		top := mid(s.text)
+		// per sign-in). The resets are a purple reset icon and Fable's count,
+		// then a green one and the rest's, each in a column of its own so the
+		// counts line up. A Tall row has, under each cell, the machines whose
+		// Chrome its figures come from, in small type (owner direction
+		// 2026-12-07: "The machine name just underneath them in small type").
+		lineH := rowH
+		if l.Tall {
+			lineH -= s.small.height
+		}
+		top := y + (lineH-s.text.height)/2
 		gap := s.scale(26)
 		right := x1
 		fable, weekly := l.Chips[tray.ChipFable], l.Chips[tray.ChipWeekly]
 		if weekly.Text != "" {
-			s.drawChip(hdc, weekly, right, top, y, rowH)
+			s.drawChip(hdc, weekly, right, top, y, rowH, lineH)
+			s.drawSub(hdc, weekly.Sub, right, top, s.resetsW)
 		}
 		if fable.Text != "" && weekly.Tone != tray.ChipAsk {
-			s.drawChip(hdc, fable, right-s.weeklyW-s.scale(iconGap), top, y, rowH)
+			s.drawChip(hdc, fable, right-s.weeklyW-s.scale(iconGap), top, y, rowH, lineH)
 		}
 		if s.resetsW > 0 {
 			right -= s.resetsW + gap
 		}
 		if a := l.Chips[tray.ChipAPI]; a.Text != "" {
-			s.drawChip(hdc, a, right, top, y, rowH)
+			s.drawChip(hdc, a, right, top, y, rowH, lineH)
+			s.drawSub(hdc, a.Sub, right, top, s.apiW)
 		}
 		if s.apiW > 0 {
 			right -= s.apiW + gap
@@ -803,6 +811,33 @@ func (s *sheet) accountColumns(hdc uintptr, rows []tray.PanelLine) {
 		s.resetsW += s.fableW + s.scale(iconGap)
 	}
 	s.resetsW = max(s.resetsW, ask)
+	// The machine names under the cells widen their columns, up to
+	// subMaxW: a longer one is cut.
+	for _, l := range rows {
+		if l.Row != tray.RowAccount || !l.Tall {
+			continue
+		}
+		if sub := l.Chips[tray.ChipAPI].Sub; sub != "" {
+			s.apiW = max(s.apiW, min(s.span(hdc, s.small, sub), s.subMaxW(hdc)))
+		}
+		if sub := l.Chips[tray.ChipWeekly].Sub; sub != "" {
+			s.resetsW = max(s.resetsW, min(s.span(hdc, s.small, sub), s.subMaxW(hdc)))
+		}
+	}
+}
+
+// subMaxW is the widest a machine name under a cell is drawn: 16 small
+// characters, so a long machine name such as STUDIO-WORKSTATION is cut.
+func (s *sheet) subMaxW(hdc uintptr) int32 { return 16 * s.span(hdc, s.small, "0") }
+
+// drawSub draws a cell's machine names under it in small type, ending at
+// right under the cell whose text's top is top, cut to the column's width w.
+func (s *sheet) drawSub(hdc uintptr, sub string, right, top, w int32) {
+	if sub == "" {
+		return
+	}
+	text := s.fit(hdc, s.small, sub, max(w, s.subMaxW(hdc)))
+	s.outRight(hdc, s.small, right, top+s.text.height-s.scale(1), text, colMuted)
 }
 
 // chipText is a cell's text as drawn: a sign-in it waits for points on.
@@ -823,9 +858,10 @@ func (s *sheet) chipW(hdc uintptr, c tray.Chip) int32 {
 }
 
 // drawChip draws an account row's cell c ending at right, its text's top at
-// top, on the row at y (rowH high): lit under the mouse when a click on it
-// does something, and kept for clicks and its note (cells).
-func (s *sheet) drawChip(hdc uintptr, c tray.Chip, right, top, y, rowH int32) {
+// top, on the row at y (rowH high; its first line lineH high, where the
+// icon sits): lit under the mouse when a click on it does something, and
+// kept for clicks and its note (cells).
+func (s *sheet) drawChip(hdc uintptr, c tray.Chip, right, top, y, rowH, lineH int32) {
 	x := right - s.chipW(hdc, c)
 	box := rect{x - s.scale(7), y, right + s.scale(7), y + rowH}
 	hot := c.Action != tray.ActNone && c.Action == s.sel && box == s.hot
@@ -837,7 +873,7 @@ func (s *sheet) drawChip(hdc uintptr, c tray.Chip, right, top, y, rowH int32) {
 		ink = colWarnHot
 	}
 	if c.Icon == tray.IconReset {
-		x += s.out(hdc, s.icon, x, y+(rowH-s.icon.height)/2, resetGlyph, ink) + s.scale(3)
+		x += s.out(hdc, s.icon, x, y+(lineH-s.icon.height)/2, resetGlyph, ink) + s.scale(3)
 	}
 	s.out(hdc, s.text, x, top, chipText(c), ink)
 	if c.Action != tray.ActNone || c.Tip != "" {

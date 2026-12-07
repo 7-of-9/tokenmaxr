@@ -71,38 +71,29 @@ func TestRefreshQuotasCadenceAndToggles(t *testing.T) {
 		t.Fatal("a short tick stamped a refresh it did not run")
 	}
 
-	// The Claude website reading: never before a Claude browser profile is
-	// set up; then the round looks every minute for a profile that is due
-	// (each keeps its own hourly turn, accountusage.RefreshClaudeWebAll).
-	if calls[claudeSite] != 0 {
-		t.Fatalf("the website was read without a sign-in: %v", calls)
+	// The reading of the owner's Chrome: once at first (it retires the old
+	// profiles' readings), then never while no link to Chrome is open; with
+	// one, every minute.
+	base := calls[claudeSite]
+	if base == 0 {
+		t.Fatalf("the first rounds did not read Chrome: %v", calls)
 	}
-	profile := filepath.Join(paths.Browser(a.Home), "claude")
-	os.MkdirAll(profile, 0o700)
-	os.WriteFile(filepath.Join(profile, "tokenmaxr-browser.txt"), []byte("browser"), 0o600)
+	retired, _ := json.Marshal(accountusage.MainChrome{Retired: now})
+	os.MkdirAll(filepath.Dir(paths.MainChrome(a.Home)), 0o700)
+	os.WriteFile(paths.MainChrome(a.Home), retired, 0o600)
+	now = now.Add(claudeSiteEvery)
+	a.refreshQuotas(context.Background(), &cfg, st, deadline())
+	if calls[claudeSite] != base {
+		t.Fatalf("Chrome read with no link to it: %v", calls)
+	}
+	link, _ := json.Marshal(accountusage.ChromeLink{Pid: os.Getpid(), State: accountusage.LinkOpen, Port: 1, Key: "k"})
+	os.WriteFile(paths.ChromeLink(a.Home), link, 0o600)
 	for i, wait := range []time.Duration{0, claudeSiteEvery - time.Second, time.Second} {
 		now = now.Add(wait)
 		a.refreshQuotas(context.Background(), &cfg, st, deadline())
-		if want := []int{1, 1, 2}[i]; calls[claudeSite] != want {
-			t.Fatalf("website round, +%s: %d calls, want %d", wait, calls[claudeSite], want)
+		if want := base + []int{1, 1, 2}[i]; calls[claudeSite] != want {
+			t.Fatalf("Chrome round, +%s: %d calls, want %d", wait, calls[claudeSite], want)
 		}
-	}
-	// A sign-in window closed since the profile's last reading: the next
-	// round reads it, however soon after the last one it comes; once it has
-	// been read, the minute holds again.
-	signIn, _ := json.Marshal(accountusage.ClaudeReader{SignInAt: now.Add(-time.Minute), AttemptAt: now.Add(-time.Hour)})
-	os.WriteFile(filepath.Join(profile, "tokenmaxr-reader.json"), signIn, 0o600)
-	now = now.Add(time.Second)
-	a.refreshQuotas(context.Background(), &cfg, st, deadline())
-	if calls[claudeSite] != 3 {
-		t.Fatalf("a closed sign-in window waited for the minute: %d calls", calls[claudeSite])
-	}
-	read, _ := json.Marshal(accountusage.ClaudeReader{SignInAt: now.Add(-time.Minute), AttemptAt: now})
-	os.WriteFile(filepath.Join(profile, "tokenmaxr-reader.json"), read, 0o600)
-	now = now.Add(time.Second)
-	a.refreshQuotas(context.Background(), &cfg, st, deadline())
-	if calls[claudeSite] != 3 {
-		t.Fatalf("read again within the minute: %d calls", calls[claudeSite])
 	}
 
 	// No refresher (tests, nil): nothing runs.

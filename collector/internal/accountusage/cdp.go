@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
 
@@ -27,7 +28,26 @@ const wsMaxMessage = 32 << 20
 type wsConn struct {
 	conn net.Conn
 	br   *bufio.Reader
+	// mu keeps whole frames apart when two goroutines write (the Chrome
+	// link answers pings while it relays).
+	mu sync.Mutex
 }
+
+// cdpPipe carries whole debugging messages to and from a browser: its own
+// WebSocket (wsConn), or the Chrome link's relay (chromeLinkPipe).
+type cdpPipe interface {
+	send([]byte) error
+	recv() ([]byte, error)
+	setDeadline(time.Time)
+	close()
+}
+
+func (w *wsConn) send(b []byte) error     { return w.frame(0x1, b) }
+func (w *wsConn) recv() ([]byte, error)   { return w.read() }
+func (w *wsConn) setDeadline(t time.Time) { w.conn.SetDeadline(t) }
+
+// errNotListening: nothing listens at the browser's address.
+var errNotListening = errors.New("browser connection refused")
 
 func wsDial(ctx context.Context, raw string) (*wsConn, error) {
 	u, err := url.Parse(raw)
@@ -37,7 +57,7 @@ func wsDial(ctx context.Context, raw string) (*wsConn, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", u.Host)
 	if err != nil {
-		return nil, errors.New("browser connection refused")
+		return nil, errNotListening
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(dl)
@@ -89,6 +109,8 @@ func (w *wsConn) frame(opcode byte, payload []byte) error {
 	for i, b := range payload {
 		out = append(out, b^mask[i%4])
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	_, err := w.conn.Write(out)
 	return err
 }
@@ -142,34 +164,39 @@ func (w *wsConn) read() ([]byte, error) {
 }
 
 // cdpConn is one page's debugging session: calls are answered in order, and
-// everything else the browser says goes to onEvent.
+// everything else the browser says goes to onEvent. On a connection to the
+// whole browser (the Chrome link), session is the page it speaks to
+// (Target.attachToTarget, flat): its calls carry it, and only that page's
+// answers and events are its own.
 type cdpConn struct {
-	ws      *wsConn
+	ws      cdpPipe
 	next    int
+	session string
 	onEvent func(method string, params json.RawMessage)
 }
 
 type cdpMessage struct {
-	ID     int             `json:"id"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params"`
-	Result json.RawMessage `json:"result"`
-	Error  *struct {
+	ID        int             `json:"id"`
+	SessionID string          `json:"sessionId"`
+	Method    string          `json:"method"`
+	Params    json.RawMessage `json:"params"`
+	Result    json.RawMessage `json:"result"`
+	Error     *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
 
 func (c *cdpConn) deadline(ctx context.Context) {
 	if dl, ok := ctx.Deadline(); ok {
-		c.ws.conn.SetDeadline(dl)
+		c.ws.setDeadline(dl)
 	} else {
-		c.ws.conn.SetDeadline(time.Now().Add(time.Minute))
+		c.ws.setDeadline(time.Now().Add(time.Minute))
 	}
 }
 
 func (c *cdpConn) readOne(ctx context.Context) (*cdpMessage, error) {
 	c.deadline(ctx)
-	raw, err := c.ws.read()
+	raw, err := c.ws.recv()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -180,7 +207,7 @@ func (c *cdpConn) readOne(ctx context.Context) (*cdpMessage, error) {
 	if json.Unmarshal(raw, &m) != nil {
 		return nil, errors.New("browser sent an unreadable answer")
 	}
-	if m.ID == 0 && m.Method != "" && c.onEvent != nil {
+	if m.ID == 0 && m.Method != "" && c.onEvent != nil && m.SessionID == c.session {
 		c.onEvent(m.Method, m.Params)
 	}
 	return &m, nil
@@ -192,12 +219,16 @@ func (c *cdpConn) call(ctx context.Context, method string, params any) (json.Raw
 	if params == nil {
 		params = struct{}{}
 	}
-	req, err := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+	msg := map[string]any{"id": id, "method": method, "params": params}
+	if c.session != "" {
+		msg["sessionId"] = c.session
+	}
+	req, err := json.Marshal(msg)
 	if err != nil {
 		return nil, err
 	}
 	c.deadline(ctx)
-	if err := c.ws.frame(0x1, req); err != nil {
+	if err := c.ws.send(req); err != nil {
 		return nil, errors.New("browser stopped answering")
 	}
 	for {
@@ -205,7 +236,7 @@ func (c *cdpConn) call(ctx context.Context, method string, params any) (json.Raw
 		if err != nil {
 			return nil, err
 		}
-		if m.ID != id {
+		if m.ID != id || m.SessionID != c.session {
 			continue
 		}
 		if m.Error != nil {

@@ -11,13 +11,15 @@ import (
 // provider row, one row per Claude account of the fleet, with two cells
 // for its two sign-ins (owner direction 2026-12-07: "on the column where you
 // show APIs, if I'm not signed in, you need to say sign in console. And on
-// the resets column ... sign in web ... I don't care where I'm signed in"):
-// the API cell, the Console's, and the resets cell, claude.ai's. Each says
-// its figures once any machine of the fleet is signed in there, else asks
-// for that sign-in; a click on the API cell opens the Console (its billing
-// page, or its sign-in), anywhere else on the row claude.ai (the account's
-// own window on its usage page where it is read here, else its sign-in).
-// The Claude row opens and closes the section.
+// the resets column ... sign in web"): the API cell, the Console's, and the
+// resets cell, claude.ai's. Each says its figures once any machine of the
+// fleet is signed in there, with that machine's name under them in small
+// type (owner direction 2026-12-07, when the sign-ins moved to the owner's
+// own Chrome, one account per machine: "I do need to see which machine I'm
+// logged in on ... just put the machine name"), else asks for that sign-in.
+// A click on the API cell opens the Console in Chrome here (its billing
+// page, or its sign-in), anywhere else on the row claude.ai (its usage page,
+// or its sign-in). The Claude row opens and closes the section.
 
 // WebState is where an account's website sign-in stands.
 type WebState int
@@ -76,11 +78,34 @@ type ProviderAccounts struct {
 	Accounts []OtherAccount
 }
 
+// ChromeState is how this machine's link to the owner's Chrome stands
+// (accountusage.ChromeLink), for the section's notice.
+type ChromeState int
+
+const (
+	// ChromeOK: read, or nothing to say.
+	ChromeOK ChromeState = iota
+	// ChromeOff: Chrome's remote-debugging switch is off here (or Chrome
+	// does not run): nothing can be read here.
+	ChromeOff
+	// ChromeAsking: Chrome asks the owner "Allow remote debugging?".
+	ChromeAsking
+	// ChromeRefused: the owner did not allow it.
+	ChromeRefused
+	// ChromeLost: the link to it ended while Chrome may still run.
+	ChromeLost
+)
+
 // WebSection is the section as the app knows it.
 type WebSection struct {
 	// Open: the rows show (the app's state; open until closed).
 	Open     bool
 	Accounts []WebAccount
+	// Here is this machine's name, for WebHere under a cell; HereWeb and
+	// HereConsole the accounts its Chrome is signed in to on claude.ai and
+	// the Console ("" none or not known); Chrome how reading it stands.
+	Here, HereWeb, HereConsole string
+	Chrome                     ChromeState
 	// Error is the last sign-in window that did not open ("" when none).
 	Error string
 	// Others are the other providers' accounts with their dashboard lines;
@@ -106,17 +131,60 @@ func (a WebAccount) CanOpen() bool {
 }
 
 // webTip is the hover text of a resets cell whose account no machine reads
-// on claude.ai.
-const webTip = "The resets held are read from claude.ai, which no machine is signed in to for this account. Click to sign in there; one sign-in on any machine counts."
+// on claude.ai; consoleTip of an API cell that knows nothing of its credit.
+const (
+	webTip     = "The resets held are read from claude.ai, which no machine's Chrome is signed in to for this account. Click to sign in to claude.ai in Chrome here; a sign-in on any machine counts."
+	consoleTip = "What is left of the plan's API credit is read from the Claude Console (platform.claude.com), which no machine's Chrome is signed in to for this account. Click to sign in to the Console in Chrome here; a sign-in on any machine counts."
+)
+
+// oneAccountNote is added to a sign-in cell's note when Chrome here is
+// signed in there as another account: one account per Chrome.
+func oneAccountNote(site, other string) string {
+	return " Chrome here is signed in to " + site + " as " + other + ": sign out there first, or sign in on another machine (one account per Chrome)."
+}
+
+// subMax bounds the machine names under a cell (a renderer that lays cells
+// out cuts them to the room there is).
+const subMax = 40
+
+// machines names where, this machine as here.
+func machines(where []string, here string) string {
+	if here == "" {
+		here = "this machine"
+	}
+	out := make([]string, 0, len(where))
+	for _, m := range where {
+		if m == WebHere {
+			m = here
+		}
+		if m = strings.TrimSpace(m); m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	return strings.Join(out, ", ")
+}
 
 // webCells are the account's chips with what its two cells say and do (row
-// i's actions): the resets cell asks for the claude.ai sign-in while no
-// machine reads the account there, and the API cell opens the Console.
-func (a WebAccount) webCells(i int) [MaxChips]Chip {
+// i's actions) in section w: the resets cell asks for the claude.ai sign-in
+// while no machine reads the account there, the API cell for the Console's
+// while nothing says what is left of its credit; each names under it the
+// machines whose Chrome its figures come from.
+func (a WebAccount) webCells(i int, w WebSection) [MaxChips]Chip {
 	c := a.Summary.chips()
 	if a.State != WebSignedIn {
 		c[ChipFable] = Chip{}
 		c[ChipWeekly] = Chip{Text: SignInWeb, Tone: ChipAsk, Tip: webTip}
+		if w.HereWeb != "" && !strings.EqualFold(w.HereWeb, a.Name) {
+			c[ChipWeekly].Tip += oneAccountNote("claude.ai", w.HereWeb)
+		}
+		if c[ChipAPI].Text == "" {
+			// Nothing read of it anywhere: its Console sign-in is asked for too.
+			c[ChipAPI] = Chip{Text: SignInConsole, Tone: ChipAsk, Tip: consoleTip}
+		}
+	}
+	on := ""
+	if a.State == WebSignedIn {
+		on = machines(a.Where, w.Here)
 	}
 	for _, k := range []int{ChipFable, ChipWeekly} {
 		if c[k].Text == "" {
@@ -124,16 +192,32 @@ func (a WebAccount) webCells(i int) [MaxChips]Chip {
 		}
 		c[k].Action = WebSignInAction(i)
 		if a.State == WebSignedIn && c[k].Tip != "" {
-			c[k].Tip += ". Click for claude.ai's usage page."
+			c[k].Tip += " · signed in on " + on + ". Click for claude.ai's usage page in Chrome here."
 		}
 	}
-	if c[ChipAPI].Text != "" {
-		c[ChipAPI].Action = ConsoleAction(i)
-		if !a.Summary.ConsoleSignIn {
-			c[ChipAPI].Tip += ". Click for the Console's billing page."
+	if a.State == WebSignedIn {
+		c[ChipWeekly].Sub = clip(on, subMax)
+	}
+	if api := &c[ChipAPI]; api.Text != "" {
+		api.Action = ConsoleAction(i)
+		switch {
+		case api.Tone == ChipAsk:
+			if w.HereConsole != "" && !strings.EqualFold(w.HereConsole, a.Name) {
+				api.Tip += oneAccountNote("the Console", w.HereConsole)
+			}
+		case a.Summary.APIOn != "":
+			api.Sub = clip(machines([]string{a.Summary.APIOn}, w.Here), subMax)
+			api.Tip += " · signed in to the Console on " + api.Sub + ". Click for the Console's billing page in Chrome here."
+		default:
+			api.Tip += ". Click for the Console's billing page in Chrome here."
 		}
 	}
 	return c
+}
+
+// ConsoleAsk reports whether row i's API cell asks for the Console sign-in.
+func (a WebAccount) ConsoleAsk(w WebSection) bool {
+	return a.webCells(0, w)[ChipAPI].Tone == ChipAsk
 }
 
 // Tone is how a renderer colours a row's state (the dictation rows').
@@ -216,13 +300,19 @@ func WebRows(w WebSection) []PanelLine {
 	}
 	cells := make([][]string, len(w.Accounts))
 	chips := make([][MaxChips]Chip, len(w.Accounts))
+	tall := false
 	for i, a := range w.Accounts {
-		chips[i] = a.webCells(i)
+		chips[i] = a.webCells(i, w)
+		api = api || chips[i][ChipAPI].Text != ""
+		tall = tall || chips[i][ChipAPI].Sub != "" || chips[i][ChipWeekly].Sub != ""
+	}
+	for i, a := range w.Accounts {
 		s := a.Summary
 		s.API, s.Fable, s.Weekly = chips[i][ChipAPI], chips[i][ChipFable], chips[i][ChipWeekly]
-		cells[i] = []string{s.tagged(clip(strings.TrimSpace(a.Name), webNameMax)), s.resets()}
+		// A monospace renderer has no second line: the machines follow.
+		cells[i] = []string{s.tagged(clip(strings.TrimSpace(a.Name), webNameMax)), withSub(s.resets(), s.Weekly.Sub)}
 		if api {
-			cells[i] = []string{cells[i][0], s.API.Text, cells[i][1]}
+			cells[i] = []string{cells[i][0], withSub(s.API.Text, s.API.Sub), cells[i][1]}
 		}
 	}
 	cols := []Col{{}, {Gap: "   "}}
@@ -237,14 +327,50 @@ func WebRows(w WebSection) []PanelLine {
 			continue
 		}
 		a := w.Accounts[i]
-		l := PanelLine{Text: strings.TrimRight(settingsIndent+text[i], " "), Kind: LineAction, Row: RowAccount, Chips: chips[i], Action: WebSignInAction(i)}
+		l := PanelLine{Text: strings.TrimRight(settingsIndent+text[i], " "), Kind: LineAction, Row: RowAccount, Chips: chips[i], Action: WebSignInAction(i), Tall: tall}
 		l.Cells[0] = clip(strings.TrimSpace(a.Name), webCellMax)
 		out = append(out, l)
+	}
+	if n := chromeNotice(w.Chrome); n.Text != "" {
+		out = append(out, n)
 	}
 	if w.Error != "" {
 		out = append(out, PanelLine{Text: settingsIndent + clip(strings.Join(strings.Fields(w.Error), " "), settingsErrMax), Kind: LineArmed})
 	}
 	return out
+}
+
+// withSub is a cell's text with the machines under it, for a monospace
+// renderer: "API $98.63 left @ STUDIO".
+func withSub(text, sub string) string {
+	if sub == "" || text == "" {
+		return text
+	}
+	return text + " @ " + sub
+}
+
+// ActChrome is the Chrome notice's action: open Chrome's remote-debugging
+// switch, or ask Chrome again after a refusal or a lost link.
+const ActChrome Action = 1700
+
+// chromeNotice is the line under the accounts that says Chrome here cannot
+// be read, and what to do; none while it can.
+func chromeNotice(c ChromeState) PanelLine {
+	text := ""
+	switch c {
+	case ChromeOff:
+		text = "Chrome here can't be read: turn on its remote debugging ›"
+	case ChromeAsking:
+		text = "Chrome here asks \u201cAllow remote debugging?\u201d: click Allow"
+		return PanelLine{Text: settingsIndent + text, Kind: LineDim}
+	case ChromeRefused:
+		text = "Chrome here was not allowed to be read: ask again ›"
+	case ChromeLost:
+		text = "Chrome here is no longer read: connect again ›"
+	default:
+		return PanelLine{}
+	}
+	return PanelLine{Text: settingsIndent + text, Kind: LineAction, Action: ActChrome}
 }
 
 // webMark is the disclosure mark a monospace renderer shows after the

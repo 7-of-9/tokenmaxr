@@ -372,7 +372,9 @@ func writeConsoleReadings(outDir string, s *consoleSession) {
 	}
 }
 
-// ReadClaudeConsole returns what Console sessions said, as kept in outDir.
+// ReadClaudeConsole returns what Console sessions said, as kept in outDir:
+// ConsoleOK, or ConsoleSignedOut once the Console here is no longer the
+// account's (signOutConsoleReadings).
 func ReadClaudeConsole(outDir string) []ClaudeConsoleReading {
 	if outDir == "" {
 		return nil
@@ -390,7 +392,7 @@ func ReadClaudeConsole(outDir string) []ClaudeConsoleReading {
 		}
 		var r ClaudeConsoleReading
 		if json.Unmarshal(b, &r) != nil || r.Schema != 1 || !uuidRE.MatchString(r.AccountUUID) || !uuidRE.MatchString(r.OrgUUID) ||
-			r.Credit.State != ConsoleOK || r.Credit.ObservedAt.IsZero() {
+			(r.Credit.State != ConsoleOK && r.Credit.State != ConsoleSignedOut) || r.Credit.ObservedAt.IsZero() {
 			continue
 		}
 		out = append(out, r)

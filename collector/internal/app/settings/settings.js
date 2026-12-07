@@ -227,54 +227,52 @@ for (const id of ["gh-new-label", "gh-label", "gh-every", "gh-country", "gh-shar
 // Claude sign-ins: one line each, with its account, how its last reading
 // went, and Sign in again / Read now / Remove.
 function renderClaude(c) {
+  // The owner's own Chrome here: what it is signed in to on claude.ai and
+  // the Console, and whether it can be read (collector 0.4.59).
   const list = $("cl-list");
   const key = JSON.stringify(c);
   if (list.dataset.key === key) return;
   list.dataset.key = key;
   list.replaceChildren();
-  const states = {
-    new: "not read yet",
-    "window-open": "sign-in window open: sign in, then close it",
-    ok: "read",
-    "signed-out": "signed out: sign in again",
-    error: "last reading failed",
-  };
-  let bad = 0;
-  for (const p of c.profiles) {
+  const line = (label, text, extra, bad) => {
     const li = document.createElement("li");
     const who = document.createElement("div");
     const b = document.createElement("b");
-    b.textContent = "#" + p.slot + " " + (p.email || "not signed in yet");
+    b.textContent = label;
     const note = document.createElement("span");
-    note.className = p.state === "signed-out" || p.state === "error" ? "error" : "muted";
-    note.textContent = " " + (p.state === "signed-out" && !p.email ? "sign in, then close the window" : states[p.state]) + (p.state === "ok" ? " " + ago(p.readAt) : "") + (p.error ? ": " + p.error : "");
-    if (p.state === "signed-out" || p.state === "error") bad++;
+    note.className = bad ? "error" : "muted";
+    note.textContent = " " + text;
     who.append(b, note);
-    if (p.resets) {
+    if (extra) {
       const r = document.createElement("div");
       r.className = "hint";
-      r.textContent = p.resets;
+      r.textContent = extra;
       who.append(r);
     }
-    const row = document.createElement("div");
-    row.className = "row";
-    for (const [label, action, kind] of [["Sign in again", "login", ""], ["Read now", "read", ""], ["Remove", "remove", "danger"]]) {
-      const btn = document.createElement("button");
-      btn.className = "small " + kind;
-      btn.textContent = label;
-      btn.disabled = p.state === "window-open";
-      btn.addEventListener("click", busy(btn, () => api("claude/" + action, { slot: p.slot })));
-      row.append(btn);
-    }
-    li.append(who, row);
+    li.append(who);
     list.append(li);
-  }
-  $("cl-badge").textContent = c.profiles.length ? c.profiles.length + " account" + (c.profiles.length === 1 ? "" : "s") + (bad ? " · " + bad + " to sign in" : "") : "off";
-  $("cl-badge").className = "badge" + (bad ? " err" : c.profiles.length ? " on" : "");
-  show("cl-none", !c.browser);
-  $("cl-add").disabled = !c.browser;
+  };
+  line("claude.ai", c.web ? "signed in as " + c.web + (c.readAt ? ", read " + ago(c.readAt) : "") : "not signed in, in Chrome here", c.web ? c.resets : "", !c.web);
+  line("Console", c.console ? "signed in as " + c.console : "not signed in, in Chrome here", "", !c.console);
+  const chrome = {
+    off: "Chrome's remote debugging is off here, or Chrome is not running, so nothing can be read here.",
+    asking: "Chrome is asking “Allow remote debugging?”: click Allow there.",
+    refused: "Chrome was not allowed to be read here.",
+    lost: "Chrome here is no longer read: its link ended.",
+  }[c.chrome];
+  $("cl-none").textContent = chrome || (c.error ? "The last reading: " + c.error : "");
+  show("cl-none", !!(chrome || c.error));
+  $("cl-web").textContent = c.web ? "Open claude.ai's usage page" : "Sign in to claude.ai…";
+  $("cl-console").textContent = c.console ? "Open the Console's billing page" : "Sign in to the Console…";
+  $("cl-chrome").textContent = c.chrome === "refused" || c.chrome === "lost" ? "Connect to Chrome again" : "Turn on remote debugging…";
+  show("cl-chrome", c.chrome === "off" || c.chrome === "refused" || c.chrome === "lost");
+  const n = (c.web ? 1 : 0) + (c.console ? 1 : 0);
+  $("cl-badge").textContent = c.chrome && c.chrome !== "ok" ? "not read" : n === 2 ? "signed in" : n ? "1 of 2 signed in" : "not signed in";
+  $("cl-badge").className = "badge" + (c.chrome && c.chrome !== "ok" ? " err" : n ? " on" : "");
 }
-$("cl-add").addEventListener("click", busy($("cl-add"), () => api("claude/add", {})));
+for (const what of ["web", "console", "chrome"]) {
+  $("cl-" + what).addEventListener("click", busy($("cl-" + what), () => api("claude/" + what, {})));
+}
 
 // #github opens Advanced at the GitHub sign-in, #advanced at its top (the
 // app's Connect GitHub… and Advanced…).

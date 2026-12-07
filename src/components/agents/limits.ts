@@ -547,15 +547,19 @@ function resetReaders(rows: LimitRow[], now: number): ResetReader[] {
  * The account's API credit: what the Console says is left (scope "left") when it has said it, unless a collector's
  * profile has been signed out of the Console since and no machine has said what is left for three hours (another
  * machine that reads the account may still be signed in there); else the newest other reading (the plan's monthly
- * amount). None once it has expired (the next grant arrives with the next reading).
+ * amount). None once it has expired (the next grant arrives with the next reading). When the newest word on what is
+ * left is a machine's Console saying it is no longer this account's (status "console-signed-out" on a "left" row,
+ * collector 0.4.59), and no machine's Console has read it since, the page asks for the Console sign-in.
  */
 function apiCredit(rows: LimitRow[], now: number): ApiCredit | undefined {
   const credits = rows.filter((r) => r.window === 'credit')
   const monthly = newestRow(credits.filter((r) => r.scope === 'monthly'))
   const left = newestRow(credits.filter((r) => r.scope === 'left'))
   const signedOutSince = !!monthly && monthly.status === 'console-signed-out' && (time(monthly.observedAt) ?? 0) - (time(left?.observedAt) ?? 0) > READER_STALE_MS
-  const shown = (!signedOutSince && left && creditOf(left, now)) || creditOf(newestRow(credits.filter((r) => r.scope !== 'left')), now)
+  const leftGone = !!left && left.status === 'console-signed-out'
+  const shown = (!signedOutSince && !leftGone && left && creditOf(left, now)) || creditOf(newestRow(credits.filter((r) => r.scope !== 'left')), now)
   if (!shown) return undefined
+  if (leftGone || signedOutSince) shown.consoleSignedOut = true
   if (!shown.monthly && monthly && typeof monthly.remaining === 'number' && Number.isFinite(monthly.remaining) && monthly.remaining > 0) {
     const next = time(monthly.resetsAt)
     shown.plan = { amount: monthly.remaining, nextGrantAt: next !== null && next > now ? next : null }

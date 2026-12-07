@@ -1,6 +1,8 @@
 package app
 
 import (
+	"github.com/7-of-9/tokenmaxr/collector/internal/accountusage"
+	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
 	"github.com/7-of-9/tokenmaxr/collector/internal/store"
 	"github.com/7-of-9/tokenmaxr/collector/internal/tray"
 )
@@ -100,12 +102,31 @@ func (d *Desktop) settingsState(cfg *store.Config, sec store.Secrets) tray.Setti
 }
 
 // webAct runs a row of the Claude accounts section (Desktop.Click): its
-// heading opens and closes it; an account's row opens claude.ai for that
-// account here: its own window on the usage page where it is read here,
-// else its sign-in window; its API cell opens the Console: the billing page,
-// or its sign-in when no machine is signed in to the Console for it. It
+// heading opens and closes it; an account's row opens claude.ai in the
+// owner's Chrome here: its usage page where a machine is signed in for it,
+// else its sign-in; its API cell opens the Console there: the billing page,
+// or its sign-in while it asks for one; the Chrome notice opens Chrome's
+// remote-debugging switch, or asks Chrome again after a refusal. It
 // reports whether act was one.
 func (d *Desktop) webAct(act tray.Action) bool {
+	if act == tray.ActChrome {
+		msg := ""
+		if s := chromeState(paths.ChromeLink(d.a.Home)); s == tray.ChromeRefused || s == tray.ChromeLost {
+			if err := d.startChromeLink(true); err != nil {
+				msg = "The link to Chrome did not start: " + err.Error()
+			} else {
+				d.a.Log.Printf("claude-web: the link to Chrome asked again from the app's window")
+			}
+		} else {
+			msg = d.openInChrome(accountusage.ChromeDebugSwitch, "its remote-debugging switch", false)
+		}
+		d.mu.Lock()
+		d.webErr = msg
+		d.mu.Unlock()
+		d.load(nil)
+		d.Refresh()
+		return true
+	}
 	if act == tray.ActWebToggle {
 		d.mu.Lock()
 		d.webClosed, d.webErr = !d.webClosed, ""
@@ -139,6 +160,7 @@ func (d *Desktop) webAct(act tray.Action) bool {
 	d.mu.Lock()
 	var acc webAccount
 	found := false
+	section := d.view.Web
 	if rows := d.view.Web.Accounts; i < len(rows) {
 		for _, w := range d.web {
 			if w.Name == rows[i].Name {
@@ -151,33 +173,18 @@ func (d *Desktop) webAct(act tray.Action) bool {
 	if !found {
 		return true
 	}
-	msg := ""
+	// Always in Chrome here, whichever machine reads the account: a page
+	// there shows what Chrome here is signed in to.
+	var msg string
 	switch {
-	case console && acc.Summary.ConsoleSignIn:
-		// No machine is signed in to the Console for it: a window here to
-		// sign in there (the account's own where it is read here).
-		if err := d.a.consoleSignIn(acc.Email, acc.Line, "the app's window"); err != nil {
-			msg = "The sign-in window did not open: " + err.Error()
-			d.a.Log.Printf("app: console sign-in: %v", err)
-		}
+	case console && acc.ConsoleAsk(section):
+		msg = d.openInChrome(accountusage.ClaudeConsoleLoginPage(), "the Console's sign-in", true)
 	case console:
-		if err := d.a.openConsoleBilling(acc.Email, acc.Line, "the app's window"); err != nil {
-			msg = "The Console's window did not open: " + err.Error()
-			d.a.Log.Printf("app: console billing window: %v", err)
-		}
-	case acc.CanOpen():
-		// Read here: the account's own window, on its usage page.
-		if err := d.a.openClaudeUsage(acc.Acct, false, "the app's window"); err != nil {
-			msg = "The account's window did not open: " + err.Error()
-			d.a.Log.Printf("app: claude usage window: %v", err)
-		}
+		msg = d.openInChrome(accountusage.ClaudeConsoleBillingPage(), "the Console's billing page", false)
+	case acc.State == tray.WebSignedIn:
+		msg = d.openInChrome(accountusage.ClaudeWebUsagePage(), "claude.ai's usage page", false)
 	default:
-		// Not read here (read on another machine, or nowhere): its sign-in
-		// window here, which goes on to the usage page once signed in.
-		if err := d.a.signInClaude(acc.Email, acc.Line, "the app's window"); err != nil {
-			msg = "The sign-in window did not open: " + err.Error()
-			d.a.Log.Printf("app: claude sign-in: %v", err)
-		}
+		msg = d.openInChrome(accountusage.ClaudeWebLoginPage(), "claude.ai's sign-in", true)
 	}
 	d.mu.Lock()
 	d.webErr = msg

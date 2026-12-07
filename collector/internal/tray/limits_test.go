@@ -105,10 +105,10 @@ func ptrI(v int64) *int64 { return &v }
 func TestAccountRows(t *testing.T) {
 	fable := Chip{Text: "2", Tone: ChipPurple, Icon: IconReset, Tip: "2 Fable resets"}
 	weekly := Chip{Text: "1", Tone: ChipGood, Icon: IconReset, Tip: "1 weekly reset"}
-	w := WebSection{Open: true,
+	w := WebSection{Open: true, Here: "STUDIO",
 		Accounts: []WebAccount{
 			{Name: "one@example.com", State: WebSignedIn, Where: []string{WebHere},
-				Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}, API: Chip{Text: "API $84.12 left", Tone: ChipGood, Tip: "API credit"}, Fable: fable, Weekly: weekly}},
+				Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}, API: Chip{Text: "API $84.12 left", Tone: ChipGood, Tip: "API credit"}, Fable: fable, Weekly: weekly, APIOn: "STUDIO"}},
 			{Name: "two@example.com", State: WebSignedIn, Where: []string{"MINI"},
 				Summary: AccountSummary{API: Chip{Text: SignInConsole, Tone: ChipAsk}, ConsoleSignIn: true, Fable: fable, Weekly: weekly}},
 			{Name: "three@example.com", State: WebNeeded, Summary: AccountSummary{Fable: Chip{Text: "0", Tone: ChipDim, Icon: IconReset}}},
@@ -129,9 +129,9 @@ func TestAccountRows(t *testing.T) {
 	}
 	want := []string{
 		"provider Claude fold=open claude-accounts",
-		"  [ACME] one@example.com   API $84.12 left   Fable 2 · weekly 1",
-		"  two@example.com          sign in console   Fable 2 · weekly 1",
-		"  three@example.com                          sign in web",
+		"  [ACME] one@example.com   API $84.12 left @ STUDIO   Fable 2 · weekly 1 @ STUDIO",
+		"  two@example.com                   sign in console   Fable 2 · weekly 1 @ MINI",
+		"  three@example.com                 sign in console   sign in web",
 		"provider Codex fold=closed accounts-0",
 	}
 	if got := rows(); !slices.Equal(got, want) {
@@ -148,16 +148,30 @@ func TestAccountRows(t *testing.T) {
 	if one[ChipAPI].Action != ConsoleAction(0) || one[ChipFable].Action != WebSignInAction(0) || one[ChipWeekly].Action != WebSignInAction(0) || one[ChipPayer].Text != "ACME" {
 		t.Errorf("one %+v", one)
 	}
-	if !strings.HasSuffix(one[ChipAPI].Tip, "Click for the Console's billing page.") || !strings.HasSuffix(one[ChipFable].Tip, "Click for claude.ai's usage page.") {
+	if !strings.HasSuffix(one[ChipAPI].Tip, "signed in to the Console on STUDIO. Click for the Console's billing page in Chrome here.") ||
+		!strings.HasSuffix(one[ChipFable].Tip, "signed in on STUDIO. Click for claude.ai's usage page in Chrome here.") {
 		t.Errorf("one's notes %q %q", one[ChipAPI].Tip, one[ChipFable].Tip)
+	}
+	// The machines under the figures: this one by its name.
+	if one[ChipAPI].Sub != "STUDIO" || one[ChipWeekly].Sub != "STUDIO" || one[ChipFable].Sub != "" || cells["two@example.com"][ChipWeekly].Sub != "MINI" {
+		t.Errorf("machines under the cells: %q %q %q", one[ChipAPI].Sub, one[ChipWeekly].Sub, cells["two@example.com"][ChipWeekly].Sub)
 	}
 	if two := cells["two@example.com"]; two[ChipAPI].Text != SignInConsole || two[ChipAPI].Action != ConsoleAction(1) || two[ChipFable].Text != "2" {
 		t.Errorf("two %+v", two)
 	}
-	// Read nowhere: the resets cell asks for claude.ai, its figures gone.
-	if three := cells["three@example.com"]; three[ChipFable].Text != "" || three[ChipWeekly].Text != SignInWeb || three[ChipWeekly].Tone != ChipAsk || three[ChipWeekly].Action != WebSignInAction(2) || three[ChipAPI].Text != "" {
+	// Read nowhere: both cells ask for their sign-in, its figures gone.
+	if three := cells["three@example.com"]; three[ChipFable].Text != "" || three[ChipWeekly].Text != SignInWeb || three[ChipWeekly].Tone != ChipAsk || three[ChipWeekly].Action != WebSignInAction(2) ||
+		three[ChipAPI].Text != SignInConsole || three[ChipAPI].Tone != ChipAsk || three[ChipAPI].Action != ConsoleAction(2) {
 		t.Errorf("three %+v", three)
 	}
+	// Chrome here signed in as another account: the prompt says so.
+	w.HereWeb = "other@example.com"
+	for _, l := range panel(v, w) {
+		if l.Row == RowAccount && l.Cells[0] == "three@example.com" && !strings.Contains(l.Chips[ChipWeekly].Tip, "as other@example.com") {
+			t.Errorf("three's prompt does not say Chrome here holds another account: %q", l.Chips[ChipWeekly].Tip)
+		}
+	}
+	w.HereWeb = ""
 	if !OthersAction(0).Stays() {
 		t.Error("opening a provider's accounts closes the popup")
 	}

@@ -148,21 +148,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 		passkeys    = fs.Bool("passkeys", false, "claude-web add/login: a sign-in window that offers passkeys whatever the machine")
 	)
 	allowed := map[string][]string{
-		"app":        {"watchdog", "minimized"},
-		"install":    {"join", "endpoint", "label", "yes", "no-fix-config", "no-autostart", "no-prompts", "no-app"},
-		"run":        {},
-		"sync-now":   {"since"},
-		"scan":       {"dry-run", "json", "since", "until"},
-		"status":     {},
-		"doctor":     {},
-		"invite":     {},
-		"github":     {"label"},
-		"claude-web": {"passkeys"},
-		"open-link":  {},
-		"label":      {},
-		"settings":   {},
-		"uninstall":  {"purge"},
-		"version":    {},
+		"app":         {"watchdog", "minimized"},
+		"install":     {"join", "endpoint", "label", "yes", "no-fix-config", "no-autostart", "no-prompts", "no-app"},
+		"run":         {},
+		"sync-now":    {"since"},
+		"scan":        {"dry-run", "json", "since", "until"},
+		"status":      {},
+		"doctor":      {},
+		"invite":      {},
+		"github":      {"label"},
+		"claude-web":  {"passkeys"},
+		"chrome-link": {},
+		"open-link":   {},
+		"label":       {},
+		"settings":    {},
+		"uninstall":   {"purge"},
+		"version":     {},
 	}
 	names, ok := allowed[cmd]
 	if !ok {
@@ -295,6 +296,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	case "claude-web":
 		err = a.ClaudeWebCLI(ctx, sub, fs.Args(), *passkeys)
+	case "chrome-link":
+		// Started by the app, apart from it: the one connection to the
+		// owner's Chrome, kept while Chrome runs (accountusage.RunChromeLink).
+		err = a.ChromeLink()
 	case "open-link":
 		// Run by the system for a dashboard link, with no console on
 		// Windows: a failure is logged and shown in a message box.

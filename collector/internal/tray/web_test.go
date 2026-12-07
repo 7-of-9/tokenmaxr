@@ -51,7 +51,7 @@ func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 		"Claude ▼   8 h ago   +787K  │   24h 194M   30d 13.5B   [click: claude-accounts]",
 		"  a@example.com   [action: claude-sign-in-0]",
 		"  b@example.com   [action: claude-sign-in-1]",
-		"  c@example.com   sign in web   [action: claude-sign-in-2]",
+		"  c@example.com   sign in console   sign in web   [action: claude-sign-in-2]   [sign in console: claude-console-2]",
 		"OpenAI     9 h ago      +5  │   24h    5   30d     5",
 	}, "\n")
 	if !strings.Contains(text, want) {

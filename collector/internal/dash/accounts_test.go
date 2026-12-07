@@ -618,6 +618,26 @@ func TestResetsAndCredit(t *testing.T) {
 	if c = Build([]Row{week, monthly("console-signed-out", -hour)}, now)[0].Credit; c == nil || !c.ConsoleSignedOut {
 		t.Errorf("never signed in = %+v", c)
 	}
+	// The machine whose Console said what is left now has another account's
+	// there (collector 0.4.59): its last figures come marked signed out, and
+	// the cell asks for the Console; a later reading on any machine speaks
+	// again, with that machine's name.
+	if c = Build([]Row{week, left}, now)[0].Credit; c == nil || c.Machine != "" {
+		t.Errorf("left without a machine = %+v", c)
+	}
+	gone := left
+	gone.Status, gone.ObservedAt, gone.Detail = "console-signed-out", isoS(-hour/2), "STUDIO"
+	if c = Build([]Row{week, monthly("", -hour), gone}, now)[0].Credit; c == nil || !c.Monthly || !c.ConsoleSignedOut || c.Machine != "" {
+		t.Errorf("gone from the Console = %+v", c)
+	}
+	if c = Build([]Row{week, gone}, now)[0].Credit; c != nil {
+		t.Errorf("gone, no monthly amount = %+v", c)
+	}
+	back := left
+	back.ID, back.ObservedAt, back.Detail = "l2", isoS(-hour/4), "MINI"
+	if c = Build([]Row{week, monthly("", -hour), gone, back}, now)[0].Credit; c == nil || c.Monthly || c.ConsoleSignedOut || c.Remaining != 12345 || c.Machine != "MINI" {
+		t.Errorf("read again on another machine = %+v", c)
+	}
 	// Codex names its resets in detail; Claude Code's own record only says
 	// that one or more is held.
 	cw, cr := base(), base()

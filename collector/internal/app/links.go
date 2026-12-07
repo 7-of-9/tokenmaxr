@@ -167,8 +167,20 @@ func (a *App) OpenLink(raw string) error {
 	if err != nil {
 		return err
 	}
+	// Since 0.4.59 every sign-in is made in the owner's own Chrome here
+	// (owner direction 2026-12-07: "main profile only"), whichever account
+	// the link names: Chrome holds one account per site.
+	_, _ = email, line
+	address, what := accountusage.ClaudeWebLoginPage(), "claude.ai's sign-in"
 	if kind == consoleLink {
-		return a.consoleSignIn(email, line, "a dashboard link")
+		address, what = accountusage.ClaudeConsoleLoginPage(), "the Console's sign-in"
 	}
-	return a.signInClaude(email, line, "a dashboard link")
+	if err := accountusage.OpenInChrome(address); err != nil {
+		return err
+	}
+	a.markChromeFast()
+	if a.Log != nil {
+		a.Log.Printf("claude-web: %s opened in Chrome from a dashboard link", what)
+	}
+	return nil
 }

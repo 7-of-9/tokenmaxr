@@ -159,6 +159,9 @@ func PopupNav(lines []PanelLine, sel Action, dir int) Action {
 // text line with room for its highlight).
 type Metrics struct {
 	Pad, LineH, RuleH, ActionH int
+	// SubH is the height of the small line under a Tall row's cells (0: a
+	// renderer that draws none).
+	SubH int
 	// CharW is the monospace font's advance, for the column under x
 	// (LinkAt); 0 means links are not clickable.
 	CharW float64
@@ -229,6 +232,9 @@ func (m Metrics) RowH(l PanelLine) int {
 		return m.LineH + m.Pad/2
 	case RowAccount:
 		// A list under its provider's row: closer set than the action rows.
+		if l.Tall {
+			return m.LineH + (m.ActionH-m.LineH)/2 + m.SubH
+		}
 		return m.LineH + (m.ActionH-m.LineH)/2
 	}
 	switch l.Kind {
@@ -506,6 +512,7 @@ func (a Action) String() string {
 		ActSettings: "settings", ActSettingsToggle: "settings-toggle", ActTrayOnly: "tray-only",
 		ActStopPublishing: "stop-publishing", ActStopPublishingNow: "stop-publishing-now",
 		ActConnectGitHub: "connect-github", ActAdvanced: "advanced", ActWebToggle: "claude-accounts",
+		ActChrome: "chrome",
 	}
 	if n, ok := names[a]; ok {
 		return n

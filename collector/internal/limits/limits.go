@@ -11,11 +11,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -844,8 +842,6 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 	}
 	now := time.Now().UTC()
 	machine := strings.TrimSpace(env.Machine)
-	// The lines a reading here speaks for.
-	read := map[string]bool{}
 	for _, r := range accountusage.ReadClaudeWeb(env.ClaudeSite) {
 		seen := r.LastSeen()
 		if seen.After(now.Add(2*time.Minute)) || now.Sub(seen) > claudeSiteKeep {
@@ -855,9 +851,6 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 		org := env.HashID(model.ProviderAnthropic, "org|"+r.OrgUUID)
 		if acct == "" || org == "" {
 			continue
-		}
-		if r.Reader != accountusage.ReaderRemoved {
-			read[acct+"|"+org] = true
 		}
 		// The signed-in login's rows are labelled with its own email later
 		// (applyAccounts); another account's carry the website's.
@@ -925,8 +918,10 @@ func claudeSiteResets(env *sources.Env, rows []model.LimitSnapshot, login *claud
 			rows = append(rows, x)
 		}
 	}
-	rows = append(rows, claudeConsoleLeft(env, login, now)...)
-	return append(rows, signInRows(env, read, machine, now)...)
+	// The sign-in windows of the per-account profiles are gone (collector
+	// 0.4.59: claude.ai and the Console are read in the owner's own Chrome),
+	// so no row says one is open.
+	return append(rows, claudeConsoleLeft(env, login, now)...)
 }
 
 // claudeConsoleLeft are the "credit" rows of scope CreditLeft: what a
@@ -967,6 +962,15 @@ func claudeConsoleLeft(env *sources.Env, login *claudeLogin, now time.Time) []mo
 			Provider: model.ProviderAnthropic, Source: model.SourceClaudeCode, Acct: acct, AcctQ: model.AcctRecorded,
 			Label: label, Plan: who.plan, Window: "credit", Scope: CreditLeft, Name: who.name, Org: org, OrgKind: who.orgKind,
 			Remaining: &remaining, Total: &granted, Currency: "USD", ObservedAt: left.ObservedAt,
+			// The machine whose Chrome is signed in to the Console (owner
+			// direction 2026-12-07: "I want to show the machine name just
+			// underneath").
+			Detail: sanitize(strings.TrimSpace(env.Machine)),
+		}
+		if left.State == accountusage.ConsoleSignedOut {
+			// The Console here is no longer this account's: the last
+			// figures, marked so (dash.apiCredit shows no credit for it).
+			y.Status = CreditConsoleSignedOut
 		}
 		if left.Currency != "" {
 			y.Currency = left.Currency
@@ -975,47 +979,6 @@ func claudeConsoleLeft(env *sources.Env, login *claudeLogin, now time.Time) []mo
 			y.ResetsAt = left.ExpiresAt
 		}
 		out = append(out, y)
-	}
-	return out
-}
-
-// signInRows are the reader rows of sign-ins started from the dashboard
-// that do not read their line yet (accountusage.SignInStatus): on the line
-// the button was on, with the id this machine's reading of it will have,
-// so the reading replaces it. read are the lines this machine's readings
-// speak for. One row per line: the profile whose window was opened last.
-func signInRows(env *sources.Env, read map[string]bool, machine string, now time.Time) []model.LimitSnapshot {
-	if env.ClaudeBrowser == "" {
-		return nil
-	}
-	hashOf := func(id string) string { return env.HashID(model.ProviderAnthropic, id) }
-	type pending struct {
-		p      accountusage.ClaudeProfile
-		status string
-		at     time.Time
-	}
-	lines := map[string]pending{}
-	for _, p := range accountusage.ClaudeProfiles(env.ClaudeBrowser) {
-		status, at, ok := p.SignInStatus(hashOf, now)
-		key := p.For.Acct + "|" + p.For.Org
-		if !ok || read[key] || (!p.InUse && now.Sub(at) > claudeSiteKeep) {
-			continue
-		}
-		if held, ok := lines[key]; ok && !p.SignInAt.After(held.p.SignInAt) {
-			continue
-		}
-		lines[key] = pending{p, status, at}
-	}
-	var out []model.LimitSnapshot
-	for _, key := range slices.Sorted(maps.Keys(lines)) {
-		l := lines[key]
-		zero := 0
-		out = append(out, model.LimitSnapshot{
-			ID:       orgSnapshotID(model.ProviderAnthropic, model.SourceClaudeCode, l.p.For.Acct, l.p.For.Org, "resets", ReaderScope+"|"+machine),
-			Provider: model.ProviderAnthropic, Source: model.SourceClaudeCode, Acct: l.p.For.Acct, AcctQ: model.AcctRecorded,
-			Label: emailOf(l.p.Wanted), Window: "resets", Scope: ReaderScope, Org: l.p.For.Org, OrgKind: l.p.For.Kind,
-			Detail: sanitize(machine), Status: l.status, Count: &zero, ObservedAt: l.at.UTC(),
-		})
 	}
 	return out
 }

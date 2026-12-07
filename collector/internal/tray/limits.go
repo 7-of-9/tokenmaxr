@@ -63,6 +63,10 @@ type Chip struct {
 	Tip string
 	// Action is what a click on the chip does (ActNone: its row's).
 	Action Action
+	// Sub is said under the chip in small type: the machines whose Chrome
+	// is signed in where the cell's figure comes from (owner direction
+	// 2026-12-07: "The machine name just underneath them in small type").
+	Sub string
 }
 
 // AccountSummary is an account's payer, API credit and resets; an empty
@@ -87,6 +91,9 @@ type AccountSummary struct {
 	// machine is signed in to the Claude Console for it
 	// (dash.Credit.ConsoleSignedOut); its API cell asks for that sign-in.
 	ConsoleSignIn bool
+	// APIOn is the machine whose Chrome read what is left of the credit
+	// from the Console (dash.Credit.Machine).
+	APIOn string
 }
 
 // inUseWithin is how recent a quota reading makes an account in use.
@@ -169,6 +176,9 @@ func SummaryOf(lines []dash.Account, now time.Time) AccountSummary {
 		}
 		if c := a.Credit; c != nil && s.API.Text == "" {
 			s.API, s.ConsoleSignIn = creditChip(*c, now), c.ConsoleSignedOut
+			if !c.Monthly && !c.ConsoleSignedOut {
+				s.APIOn = c.Machine
+			}
 		}
 		for _, m := range append([]dash.Meter{deref(a.Session), deref(a.Week)}, a.Scoped...) {
 			if m.ObservedAt.After(s.Recent) {
