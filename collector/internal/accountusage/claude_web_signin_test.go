@@ -373,3 +373,42 @@ func TestConsoleSignInFor(t *testing.T) {
 		t.Fatal("a claude.ai sign-in took the Console's window")
 	}
 }
+
+// A click on an account's API figure opens the Console's billing page in the
+// profile here signed in to the Console for it, else in the one that reads
+// it here; nothing here knows it, a window for the Console's sign-in alone.
+func TestOpenConsoleBilling(t *testing.T) {
+	fakeBrowser(t)
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	hashOf := func(uuid string) string { return "a_" + uuid }
+	if claudeConsoleBilling() != "https://platform.claude.com/spending/billing" {
+		t.Fatalf("billing page %q", claudeConsoleBilling())
+	}
+
+	// #1 reads a@ (account "u1"), not signed in to the Console: it opens there.
+	one, err := SignInFor(dir, "a@example.com", SignInLine{}, hashOf, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReader(one.Dir, ClaudeReader{AccountUUID: "u1", Email: "a@example.com", State: ReaderOK, AttemptAt: now.Add(-time.Hour), ReadAt: now.Add(-time.Hour)})
+	line := SignInLine{Acct: "a_u1"}
+	if p, err := OpenConsoleBilling(dir, "a@example.com", line, hashOf, now); err != nil || p.Slot != 1 || !p.SignInAt.Equal(now) {
+		t.Fatalf("read here: %+v, %v", p, err)
+	}
+	// A Console-only profile for it, signed in to the Console: that one.
+	two, err := ConsoleSignInFor(dir, "other@example.com", SignInLine{Acct: "a_u9"}, hashOf, now)
+	if err != nil || two.Slot != 2 {
+		t.Fatalf("a second profile: %+v, %v", two, err)
+	}
+	r := readReader(two.Dir)
+	r.For, r.Wanted, r.Console = line, "a@example.com", ConsoleOK
+	writeReader(two.Dir, r)
+	if p, err := OpenConsoleBilling(dir, "a@example.com", line, hashOf, now); err != nil || p.Slot != 2 {
+		t.Fatalf("signed in to the Console: %+v, %v", p, err)
+	}
+	// b@ is known to no profile here: the Console's sign-in, in a new one.
+	if p, err := OpenConsoleBilling(dir, "b@example.com", SignInLine{Acct: "a_u2"}, hashOf, now); err != nil || p.Slot != 3 || !p.ConsoleOnly {
+		t.Fatalf("known nowhere here: %+v, %v", p, err)
+	}
+}

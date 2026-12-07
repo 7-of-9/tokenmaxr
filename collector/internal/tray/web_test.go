@@ -1,6 +1,7 @@
 package tray
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,37 +19,9 @@ func webInput() Input {
 	return in
 }
 
-func TestWebAccountSays(t *testing.T) {
-	cases := []struct {
-		a    WebAccount
-		want string
-		can  bool
-	}{
-		{WebAccount{State: WebSignedIn, Where: []string{WebHere}}, "signed in here", false},
-		{WebAccount{State: WebSignedIn, Where: []string{"MINI"}}, "signed in on MINI", false},
-		{WebAccount{State: WebSignedIn, Where: []string{WebHere, "MINI", "TOWER"}}, "signed in here and on MINI, TOWER", false},
-		// Anything but signed in is "sign in", whatever is under way.
-		{WebAccount{State: WebNeeded}, "sign in", true},
-		{WebAccount{State: WebSignedOut, Where: []string{"MINI"}}, "sign in", true},
-		{WebAccount{State: WebSignedOut, Where: []string{WebHere}}, "sign in", true},
-		{WebAccount{State: WebOpening}, "sign in", true},
-		{WebAccount{State: WebOpening, Where: []string{"MINI"}}, "sign in", true},
-		{WebAccount{State: WebReading, Where: []string{WebHere}}, "sign in", true},
-		{WebAccount{State: WebTrouble, Where: []string{"MINI"}, Why: "blocked by claude.ai"}, "sign in", true},
-		// Many machines never widen the row past the sheet.
-		{WebAccount{State: WebSignedIn, Where: []string{"ONE-LONG-MACHINE", "TWO-LONG-MACHINE", "THREE"}}, "signed in on ONE-LONG-MACHINE, TWO-LON…", false},
-		// What is left of its API credit waits for a Console sign-in: where to do it.
-		{WebAccount{State: WebSignedIn, Where: []string{WebHere, "MINI"}, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in", false},
-		{WebAccount{State: WebSignedIn, Where: []string{"MINI"}, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in", false},
-		{WebAccount{State: WebNeeded, Summary: AccountSummary{ConsoleSignIn: true}}, "sign in", true},
-	}
-	for _, c := range cases {
-		if got := c.a.Says(); got != c.want || c.a.CanSignIn() != c.can {
-			t.Errorf("%+v: %q (can sign in %v), want %q (%v)", c.a, got, c.a.CanSignIn(), c.want, c.can)
-		}
-	}
-	// Read here, the row opens the account's own window; read elsewhere only,
-	// there is nothing to open here.
+// Read here, the row opens the account's own window; read elsewhere only
+// or nowhere, its sign-in window here.
+func TestWebAccountCanOpen(t *testing.T) {
 	for _, c := range []struct {
 		a    WebAccount
 		want bool
@@ -66,8 +39,9 @@ func TestWebAccountSays(t *testing.T) {
 }
 
 // The Claude row heads the section: it opens and closes it, and the
-// accounts follow it; the rows that need a sign-in, and those read here (they
-// open the account's usage page), are actions.
+// accounts follow it, every one an action: claude.ai's side (its usage page
+// where it is read here, else its sign-in). Signed in anywhere, nothing more
+// is said; read nowhere, its resets cell asks for the sign-in.
 func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 	in := webInput()
 	in.Providers = append(in.Providers, recent.Summary{Provider: "openai", LastTS: now.Add(-9 * time.Hour), LastTokens: 5, PastDay: 5, PastMonth: 5})
@@ -75,9 +49,9 @@ func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 	text := SheetText(rows, "")
 	want := strings.Join([]string{
 		"Claude ▼   8 h ago   +787K  │   24h 194M   30d 13.5B   [click: claude-accounts]",
-		"  a@example.com   signed in here   [action: claude-sign-in-0]",
-		"  b@example.com   signed in on MINI",
-		"  c@example.com   sign in   [action: claude-sign-in-2]",
+		"  a@example.com   [action: claude-sign-in-0]",
+		"  b@example.com   [action: claude-sign-in-1]",
+		"  c@example.com   sign in web   [action: claude-sign-in-2]",
 		"OpenAI     9 h ago      +5  │   24h    5   30d     5",
 	}, "\n")
 	if !strings.Contains(text, want) {
@@ -93,14 +67,13 @@ func TestWebRowsUnderTheClaudeRow(t *testing.T) {
 		t.Fatalf("spans: %q %q", string(r[rows[i].Age:rows[i].AgeEnd]), string(r[rows[i].Hi:rows[i].HiEnd]))
 	}
 	acct := rows[i+3]
-	if acct.Row != RowAccount || acct.Tone != ToneWarn || acct.Cells != [5]string{"c@example.com", "sign in"} || !acct.Hoverable() {
+	if acct.Row != RowAccount || acct.Cells[0] != "c@example.com" || acct.Chips[ChipWeekly].Text != SignInWeb || !acct.Hoverable() {
 		t.Fatalf("an account that needs a sign-in: %+v", acct)
 	}
-	if ok := rows[i+1]; ok.Tone != ToneOK || !ok.Hoverable() {
-		t.Fatalf("an account read here opens its usage page: %+v", ok)
-	}
-	if far := rows[i+2]; far.Tone != ToneOK || far.Clickable() || far.Hoverable() {
-		t.Fatalf("an account read on another machine only does nothing here: %+v", far)
+	for _, l := range rows[i+1 : i+3] {
+		if !l.Hoverable() || l.Chips[ChipWeekly].Text != "" {
+			t.Fatalf("an account read somewhere: %+v", l)
+		}
 	}
 
 	// Closed: the heading only, with the closed mark.
@@ -129,13 +102,25 @@ func TestWebRowsWithoutAClaudeRow(t *testing.T) {
 	in.Providers = nil
 	in.Web.Error = "The sign-in window did not open: no browser"
 	text := SheetText(Popup(Evaluate(in)), "")
-	want := "----\nClaude accounts ▼   [action: claude-accounts]\n  a@example.com   signed in here   [action: claude-sign-in-0]\n"
+	want := "----\nClaude accounts ▼   [action: claude-accounts]\n  a@example.com   [action: claude-sign-in-0]\n"
 	if !strings.Contains(text, want) || !strings.Contains(text, "  The sign-in window did not open: no browser\n") {
 		t.Fatalf("rows:\n%s", text)
 	}
 }
 
 func TestWebSignInActions(t *testing.T) {
+	for _, i := range []int{0, 7, consoleActMax - 1} {
+		a := ConsoleAction(i)
+		if got, ok := a.Console(); !ok || got != i || a.Stays() {
+			t.Errorf("API cell %d: action %v gives %d, %v", i, a, got, ok)
+		}
+		if _, web := a.WebSignIn(); web || a.String() != "claude-console-"+strconv.Itoa(i) {
+			t.Errorf("API cell %d: %v", i, a)
+		}
+	}
+	if ConsoleAction(-1) != ActNone || ConsoleAction(consoleActMax) != ActNone {
+		t.Error("API cells out of range must have no action")
+	}
 	for _, i := range []int{0, 7, webSignInActMax - 1} {
 		a := WebSignInAction(i)
 		if got, ok := a.WebSignIn(); !ok || got != i || a.Stays() {

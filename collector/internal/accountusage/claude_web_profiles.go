@@ -313,6 +313,46 @@ func ConsoleSignInFor(browserDir, email string, line SignInLine, hashOf func(acc
 	return p, nil
 }
 
+// OpenConsoleBilling opens the Console's billing page (what is left of the
+// plan's API credit) for the Claude account on the dashboard line line, with
+// email (owner direction 2026-12-07: "If I click on the API spend, I want to
+// go to the console page to see my API"): in a profile here signed in to the
+// Console for it, else in the profile that reads it here or the one opened
+// for its Console before, where the Console asks for its sign-in first,
+// else (nothing here knows the account) on the Console's sign-in page in a
+// profile of its own (ConsoleSignInFor).
+func OpenConsoleBilling(browserDir, email string, line SignInLine, hashOf func(accountUUID string) string, now time.Time) (ClaudeProfile, error) {
+	pick := -1
+	for _, p := range ClaudeProfiles(browserDir) {
+		reads := line.Acct != "" && hashOf != nil && p.AccountUUID != "" && hashOf(p.AccountUUID) == line.Acct
+		opened := p.ConsoleOnly && ((line.Acct != "" && p.For.Acct == line.Acct) || (email != "" && strings.EqualFold(p.Wanted, email)))
+		if !reads && !opened {
+			continue
+		}
+		if pick < 0 || p.Console == ConsoleOK {
+			pick = p.Slot
+			if p.Console == ConsoleOK {
+				break
+			}
+		}
+	}
+	if pick < 0 {
+		return ConsoleSignInFor(browserDir, email, line, hashOf, now)
+	}
+	p, err := ClaudeProfileFor(browserDir, pick)
+	if err != nil {
+		return ClaudeProfile{}, err
+	}
+	if err := ClaudeConsoleBilling(p.Dir); err != nil {
+		return ClaudeProfile{}, err
+	}
+	r := readReader(p.Dir)
+	r.SignInAt = now.UTC().Truncate(time.Second)
+	writeReader(p.Dir, r)
+	p.ClaudeReader, p.InUse = r, true
+	return p, nil
+}
+
 // OpenClaudeUsageSlot is OpenClaudeUsage for profile number slot (the
 // claude-web usage command).
 func OpenClaudeUsageSlot(browserDir string, slot int, now time.Time) (ClaudeProfile, error) {

@@ -8,14 +8,16 @@ import (
 // The Claude accounts section (owner direction 2026-12-04: "an expansion
 // under Claude line to show me all Claude accounts in the fleet, and their
 // respective web-signin-status, across the entire fleet"): under the Claude
-// provider row, one row per Claude account of the fleet saying where its
-// sign-in to the Claude website stands, which is what reads its unused
-// limit resets: signed in on this machine or another, or not read by any,
-// and then the row opens the sign-in window here. A row signed in here opens
-// that account's own browser window on claude.ai's usage page (owner
-// direction 2026-12-05: "click that signed in here and have the profile pop
-// up ... directly to the settings page so I can eyeball myself"). The Claude
-// row opens and closes the section.
+// provider row, one row per Claude account of the fleet, with two cells
+// for its two sign-ins (owner direction 2026-12-07: "on the column where you
+// show APIs, if I'm not signed in, you need to say sign in console. And on
+// the resets column ... sign in web ... I don't care where I'm signed in"):
+// the API cell, the Console's, and the resets cell, claude.ai's. Each says
+// its figures once any machine of the fleet is signed in there, else asks
+// for that sign-in; a click on the API cell opens the Console (its billing
+// page, or its sign-in), anywhere else on the row claude.ai (the account's
+// own window on its usage page where it is read here, else its sign-in).
+// The Claude row opens and closes the section.
 
 // WebState is where an account's website sign-in stands.
 type WebState int
@@ -91,21 +93,11 @@ type WebSection struct {
 // The section's texts.
 const (
 	WebHeading = "Claude accounts"
-	// webSignIn is what every row that waits for a sign-in says, whichever
-	// it waits for (claude.ai's, or the Console's for what is left of its API
-	// credit) and wherever it is read: the row opens the window for it on
-	// this machine (owner direction 2026-12-07: "Just \"Sign in\"").
-	webSignIn   = "sign in"
-	webNameMax  = 30
-	webWhereMax = 26
+	webNameMax = 30
 	// webCellMax is a name as a cell: a renderer that lays cells out cuts it
 	// to the room there is.
 	webCellMax = 64
 )
-
-// CanSignIn reports whether the account's row opens the sign-in window
-// here: every state but read somewhere already.
-func (a WebAccount) CanSignIn() bool { return a.State != WebSignedIn }
 
 // CanOpen reports whether the account's row opens its browser window here on
 // claude.ai's usage page: it is read here.
@@ -113,66 +105,58 @@ func (a WebAccount) CanOpen() bool {
 	return a.State == WebSignedIn && slices.Contains(a.Where, WebHere)
 }
 
-// Says is the account's state in a few words: signed in, and where
-// ("signed in here", "signed in on MINI", "signed in here and on MINI"), or
-// "sign in". Nothing in between (owner direction 2026-12-05: "you're
-// either signed in or not signed in ... And signed in on this machine or
-// another machine, or not. And that's all I care about"): a window open, a
-// reading under way or one that failed, a sign-out and a window closed before
-// the sign-in was done all say "sign in".
-//
-// Signed in, an account whose API credit waits for a Console sign-in (what
-// is left of it is the Console's) says "sign in" too, on every machine: its
-// row opens a window here to sign in to the Console, which counts wherever
-// it is made (owner direction 2026-12-07: "It just needs to be signed in
-// somewhere ... just say sign in, sign in, sign in").
-func (a WebAccount) Says() string {
-	if a.State != WebSignedIn || a.Summary.ConsoleSignIn {
-		return webSignIn
+// webTip is the hover text of a resets cell whose account no machine reads
+// on claude.ai.
+const webTip = "The resets held are read from claude.ai, which no machine is signed in to for this account. Click to sign in there; one sign-in on any machine counts."
+
+// webCells are the account's chips with what its two cells say and do (row
+// i's actions): the resets cell asks for the claude.ai sign-in while no
+// machine reads the account there, and the API cell opens the Console.
+func (a WebAccount) webCells(i int) [MaxChips]Chip {
+	c := a.Summary.chips()
+	if a.State != WebSignedIn {
+		c[ChipFable] = Chip{}
+		c[ChipWeekly] = Chip{Text: SignInWeb, Tone: ChipAsk, Tip: webTip}
 	}
-	here, others := false, []string(nil)
-	for _, w := range a.Where {
-		if w == WebHere {
-			here = true
-		} else if w = strings.TrimSpace(w); w != "" {
-			others = append(others, w)
+	for _, k := range []int{ChipFable, ChipWeekly} {
+		if c[k].Text == "" {
+			continue
+		}
+		c[k].Action = WebSignInAction(i)
+		if a.State == WebSignedIn && c[k].Tip != "" {
+			c[k].Tip += ". Click for claude.ai's usage page."
 		}
 	}
-	on := clip(strings.Join(others, ", "), webWhereMax)
-	switch {
-	case here && on != "":
-		return "signed in here and on " + on
-	case on != "":
-		return "signed in on " + on
+	if c[ChipAPI].Text != "" {
+		c[ChipAPI].Action = ConsoleAction(i)
+		if !a.Summary.ConsoleSignIn {
+			c[ChipAPI].Tip += ". Click for the Console's billing page."
+		}
 	}
-	return "signed in here"
+	return c
 }
 
-// Tone is how a renderer colours a row's state.
+// Tone is how a renderer colours a row's state (the dictation rows').
 type Tone int
 
 const (
 	ToneNone Tone = iota
-	// ToneOK: nothing to do (read somewhere), with a green dot.
+	// ToneOK: nothing to do, with a green dot.
 	ToneOK
-	// ToneWarn: the row asks for something (a sign-in).
+	// ToneWarn: the row asks for something.
 	ToneWarn
-	// ToneBusy: something is in progress (a sign-in window is open).
+	// ToneBusy: something is in progress.
 	ToneBusy
 )
 
-func (a WebAccount) tone() Tone {
-	if a.State == WebSignedIn && !a.Summary.ConsoleSignIn {
-		return ToneOK
-	}
-	return ToneWarn
-}
-
 // ActWebSignIn is the first account row's action; row i runs ActWebSignIn+i
-// (WebSignInAction).
+// (WebSignInAction): claude.ai's side. ActConsole+i is its API cell's
+// (ConsoleAction): the Console's.
 const (
 	ActWebSignIn    Action = 1000
 	webSignInActMax        = 500
+	ActConsole      Action = 2000
+	consoleActMax          = 500
 )
 
 // WebSignInAction is the action of account row i.
@@ -191,6 +175,22 @@ func (a Action) WebSignIn() (i int, ok bool) {
 	return 0, false
 }
 
+// ConsoleAction is the action of account row i's API cell.
+func ConsoleAction(i int) Action {
+	if i < 0 || i >= consoleActMax {
+		return ActNone
+	}
+	return ActConsole + Action(i)
+}
+
+// Console is the account row whose API cell an action is.
+func (a Action) Console() (i int, ok bool) {
+	if a >= ActConsole && a < ActConsole+consoleActMax {
+		return int(a - ActConsole), true
+	}
+	return 0, false
+}
+
 // webFold is the Claude section's disclosure state for its heading row.
 func webFold(w WebSection) Fold {
 	switch {
@@ -203,27 +203,30 @@ func webFold(w WebSection) Fold {
 }
 
 // WebRows are the section's rows under its heading (the Claude provider
-// row): one per account, on one line: the payer's tag and its name, its API
-// credit and unused resets, and its sign-in state, in columns; none while
-// the section is closed. A row that opens a window (a sign-in, or the usage
-// page of an account read here) is an action row.
+// row): one per account, on one line: the payer's tag and its name, then
+// its API cell and its resets cell, in columns; none while the section is
+// closed. Every row is an action row: claude.ai's side of the account.
 func WebRows(w WebSection) []PanelLine {
 	if !w.Open || len(w.Accounts) == 0 {
 		return nil
 	}
-	figures := false
+	api := false
 	for _, a := range w.Accounts {
-		figures = figures || a.Summary.figures() != ""
+		api = api || a.Summary.API.Text != ""
 	}
 	cells := make([][]string, len(w.Accounts))
-	cols := []Col{{}, {Gap: "   "}}
+	chips := make([][MaxChips]Chip, len(w.Accounts))
 	for i, a := range w.Accounts {
-		cells[i] = []string{a.Summary.tagged(clip(strings.TrimSpace(a.Name), webNameMax)), a.Says()}
-		if figures {
-			cells[i] = []string{cells[i][0], a.Summary.figures(), cells[i][1]}
+		chips[i] = a.webCells(i)
+		s := a.Summary
+		s.API, s.Fable, s.Weekly = chips[i][ChipAPI], chips[i][ChipFable], chips[i][ChipWeekly]
+		cells[i] = []string{s.tagged(clip(strings.TrimSpace(a.Name), webNameMax)), s.resets()}
+		if api {
+			cells[i] = []string{cells[i][0], s.API.Text, cells[i][1]}
 		}
 	}
-	if figures {
+	cols := []Col{{}, {Gap: "   "}}
+	if api {
 		cols = []Col{{}, {Right: true, Gap: "   "}, {Gap: "   "}}
 	}
 	text := Align(cells, cols)
@@ -234,11 +237,8 @@ func WebRows(w WebSection) []PanelLine {
 			continue
 		}
 		a := w.Accounts[i]
-		l := PanelLine{Text: settingsIndent + text[i], Kind: LineAction, Row: RowAccount, Tone: a.tone(), Chips: a.Summary.chips()}
-		l.Cells[0], l.Cells[1] = clip(strings.TrimSpace(a.Name), webCellMax), a.Says()
-		if a.CanSignIn() || a.CanOpen() || a.Summary.ConsoleSignIn {
-			l.Action = WebSignInAction(i)
-		}
+		l := PanelLine{Text: strings.TrimRight(settingsIndent+text[i], " "), Kind: LineAction, Row: RowAccount, Chips: chips[i], Action: WebSignInAction(i)}
+		l.Cells[0] = clip(strings.TrimSpace(a.Name), webCellMax)
 		out = append(out, l)
 	}
 	if w.Error != "" {

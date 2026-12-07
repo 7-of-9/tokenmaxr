@@ -263,6 +263,17 @@ func ClaudeConsoleWindow(profile, email string, slot int) error {
 	})
 }
 
+// ClaudeConsoleBilling opens an ordinary, visible browser window in profile
+// on the Console's billing page, where its promotional credits say what is
+// left of the plan's API credit; a window already open on the profile gets
+// it as a tab in front. The app reads the Console in it like any Console tab
+// past the sign-in pages (claude_console.go).
+func ClaudeConsoleBilling(profile string) error {
+	return claudeWebWindow(profile, false, true, func(passkeyNote) (string, error) {
+		return claudeConsoleBilling(), nil
+	})
+}
+
 // writeConsolePage writes profile's Console sign-in page (consoleSignInPage)
 // and gives its address.
 func writeConsolePage(profile, email string, slot int, here bool) (string, error) {
@@ -324,9 +335,9 @@ func claudeWebWindow(profile string, passkeys, intoOpen bool, page func(passkeyN
 		os.Remove(filepath.Join(profile, devToolsPortFile))
 	}
 	args := windowArgs(profile, addr, hide, first)
-	var stale []string
+	var stale, front []string
 	if intoOpen && open {
-		front := first
+		front = first
 		if len(front) == 0 {
 			front = []string{addr}
 		}
@@ -339,27 +350,32 @@ func claudeWebWindow(profile string, passkeys, intoOpen bool, page func(passkeyN
 	}
 	go cmd.Wait()
 	if len(stale) > 0 {
-		closeWhenReplaced(profile, stale)
+		closeWhenReplaced(profile, stale, front)
 	}
 	return nil
 }
 
 // closeWhenReplaced closes the tabs stale of the window open on profile once
-// a tab of the collector's Console sign-in page that is not one of them is
-// up (so the window never loses its last tab), waiting a few seconds at
+// a tab that is not one of them is up on one of the pages put in front
+// (front), or on the collector's Console sign-in page (so the window never
+// loses its last tab; before, only that page counted, and a second click on
+// an account's API figure left two billing tabs), waiting a few seconds at
 // most; it returns only then, as a dashboard link is handled by a process
 // that ends when it returns.
-func closeWhenReplaced(profile string, stale []string) {
-	old := map[string]bool{}
+func closeWhenReplaced(profile string, stale, front []string) {
+	old, want := map[string]bool{}, map[string]bool{}
 	for _, id := range stale {
 		old[id] = true
+	}
+	for _, f := range front {
+		want[f] = true
 	}
 	for wait := time.Now().Add(6 * time.Second); time.Now().Before(wait); time.Sleep(150 * time.Millisecond) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		tabs, err := openWindowTabs(ctx, profile)
 		cancel()
 		for _, t := range tabs {
-			if err == nil && t.Type == "page" && !old[t.ID] && strings.HasSuffix(t.URL, "/"+consolePageFile) {
+			if err == nil && t.Type == "page" && !old[t.ID] && (want[t.URL] || strings.HasSuffix(t.URL, "/"+consolePageFile)) {
 				for _, id := range stale {
 					closeTab(profile, id)
 				}

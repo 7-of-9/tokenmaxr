@@ -278,8 +278,8 @@ func TestWebAccountsSignInsUnderWay(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(says(got), "\n"), strings.Join(want, "\n"))
 	}
 	for _, w := range got {
-		if w.State != tray.WebSignedIn && !w.CanSignIn() {
-			t.Errorf("%s: its row does not open the sign-in window", w.Name)
+		if w.State != tray.WebSignedIn && w.CanOpen() {
+			t.Errorf("%s: its row opens a usage page with no sign-in", w.Name)
 		}
 	}
 }

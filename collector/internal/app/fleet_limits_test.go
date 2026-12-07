@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func TestWithServerRows(t *testing.T) {
 		t.Fatalf("no server rows changed the owners: %+v", got)
 	}
 	accts := webAccounts(withServerRows(owners, server), nil, map[string]string{"a_1": "one@example.com"}, "HERE-PC", now)
-	if len(accts) != 1 || accts[0].Says() != "signed in on MINI" {
+	if len(accts) != 1 || accts[0].State != tray.WebSignedIn || !slices.Equal(accts[0].Where, []string{"MINI"}) {
 		t.Fatalf("accounts %+v", accts)
 	}
 }

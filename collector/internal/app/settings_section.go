@@ -100,9 +100,11 @@ func (d *Desktop) settingsState(cfg *store.Config, sec store.Secrets) tray.Setti
 }
 
 // webAct runs a row of the Claude accounts section (Desktop.Click): its
-// heading opens and closes it, an account's row opens the sign-in window
-// for that account here, or, for an account read here, its window on
-// claude.ai's usage page. It reports whether act was one.
+// heading opens and closes it; an account's row opens claude.ai for that
+// account here: its own window on the usage page where it is read here,
+// else its sign-in window; its API cell opens the Console: the billing page,
+// or its sign-in when no machine is signed in to the Console for it. It
+// reports whether act was one.
 func (d *Desktop) webAct(act tray.Action) bool {
 	if act == tray.ActWebToggle {
 		d.mu.Lock()
@@ -124,9 +126,13 @@ func (d *Desktop) webAct(act tray.Action) bool {
 		d.Refresh()
 		return true
 	}
-	i, ok := act.WebSignIn()
-	if !ok {
+	i, web := act.WebSignIn()
+	j, console := act.Console()
+	if !web && !console {
 		return false
+	}
+	if console {
+		i = j
 	}
 	// The row is found by what it showed when it was clicked: the list may
 	// have been read again since.
@@ -147,13 +153,17 @@ func (d *Desktop) webAct(act tray.Action) bool {
 	}
 	msg := ""
 	switch {
-	case acc.State == tray.WebSignedIn && acc.Summary.ConsoleSignIn:
-		// What is left of its API credit waits for a Console sign-in: a
-		// window for it here, wherever the account is read (the account's
-		// own where it is read here).
+	case console && acc.Summary.ConsoleSignIn:
+		// No machine is signed in to the Console for it: a window here to
+		// sign in there (the account's own where it is read here).
 		if err := d.a.consoleSignIn(acc.Email, acc.Line, "the app's window"); err != nil {
 			msg = "The sign-in window did not open: " + err.Error()
 			d.a.Log.Printf("app: console sign-in: %v", err)
+		}
+	case console:
+		if err := d.a.openConsoleBilling(acc.Email, acc.Line, "the app's window"); err != nil {
+			msg = "The Console's window did not open: " + err.Error()
+			d.a.Log.Printf("app: console billing window: %v", err)
 		}
 	case acc.CanOpen():
 		// Read here: the account's own window, on its usage page.
@@ -161,8 +171,9 @@ func (d *Desktop) webAct(act tray.Action) bool {
 			msg = "The account's window did not open: " + err.Error()
 			d.a.Log.Printf("app: claude usage window: %v", err)
 		}
-	case !acc.CanSignIn():
 	default:
+		// Not read here (read on another machine, or nowhere): its sign-in
+		// window here, which goes on to the usage page once signed in.
 		if err := d.a.signInClaude(acc.Email, acc.Line, "the app's window"); err != nil {
 			msg = "The sign-in window did not open: " + err.Error()
 			d.a.Log.Printf("app: claude sign-in: %v", err)

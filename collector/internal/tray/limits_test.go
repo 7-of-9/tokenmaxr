@@ -12,61 +12,83 @@ import (
 func ptrT(t time.Time) *time.Time { return &t }
 
 // An account's summary is who pays, the API credit left and the unused
-// resets of all its lines together.
+// resets of all its lines together: Fable's apart from the rest.
 func TestSummaryOf(t *testing.T) {
 	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	ok := []dash.Reader{{Machine: "STUDIO", State: dash.ReaderOK, At: now}}
+	weekBy, fableBy := now.Add(5*24*time.Hour), now.Add(6*24*time.Hour)
 	seat := dash.Account{Provider: "anthropic", Payer: &dash.Payer{Code: "ACME"},
-		Resets: []dash.Held{{Kind: "Weekly", Count: 1, ExpiresAt: ptrT(now.Add(5 * 24 * time.Hour))}}, Readers: ok}
+		Resets: []dash.Held{{Kind: "Weekly", Count: 1, ExpiresAt: ptrT(weekBy)}}, Readers: ok}
 	personal := dash.Account{Provider: "anthropic", Payer: &dash.Payer{Code: "OTHER"},
-		Resets:  []dash.Held{{Kind: "Fable", Count: 2, ExpiresAt: ptrT(now.Add(6 * 24 * time.Hour))}},
+		Resets:  []dash.Held{{Kind: "Fable", Count: 2, ExpiresAt: ptrT(fableBy)}},
 		Credit:  &dash.Credit{Remaining: 8412, Currency: "USD"},
 		Readers: ok}
 	s := SummaryOf([]dash.Account{seat, personal}, now)
-	if s.Payer != (Chip{Text: "ACME", Tone: ChipTag}) || s.API != (Chip{Text: "API $84.12 left", Tone: ChipGood}) || s.Resets != (Chip{Text: "3 resets", Tone: ChipGood}) {
+	if s.Payer != (Chip{Text: "ACME", Tone: ChipTag}) || s.API != (Chip{Text: "API $84.12 left", Tone: ChipGood, Tip: "API credit: $84.12 left"}) {
 		t.Errorf("summary %+v", s)
 	}
-	if got := s.figures(); got != "API $84.12 left · 3 resets" {
+	if want := (Chip{Text: "2", Tone: ChipPurple, Icon: IconReset, Tip: "2 Fable resets: each refills the Fable weekly limit · the first to use by " + tipDay(fableBy)}); s.Fable != want {
+		t.Errorf("Fable %+v, want %+v", s.Fable, want)
+	}
+	if want := (Chip{Text: "1", Tone: ChipGood, Icon: IconReset, Tip: "1 weekly reset: it refills the overall weekly limit · use by " + tipDay(weekBy)}); s.Weekly != want {
+		t.Errorf("weekly %+v, want %+v", s.Weekly, want)
+	}
+	if got := s.figures(); got != "API $84.12 left · Fable 2 · weekly 1" {
 		t.Errorf("figures %q", got)
 	}
 	if got := s.tagged("one@example.com"); got != "[ACME] one@example.com" {
 		t.Errorf("tagged %q", got)
 	}
 
-	// One reset that expires tomorrow is amber; spent credit is red.
+	// One reset that expires tomorrow is amber; spent credit is red; no
+	// Fable reset is a dim 0.
 	seat.Resets[0].ExpiresAt = ptrT(now.Add(20 * time.Hour))
 	seat.Credit = &dash.Credit{Remaining: 0, Currency: "USD"}
-	if s := SummaryOf([]dash.Account{seat}, now); s.Resets != (Chip{Text: "1 reset", Tone: ChipWarn}) || s.API != (Chip{Text: "API $0 left", Tone: ChipBad}) {
+	s = SummaryOf([]dash.Account{seat}, now)
+	if s.Weekly.Tone != ChipWarn || s.Weekly.Text != "1" || s.API.Text != "API $0 left" || s.API.Tone != ChipBad {
 		t.Errorf("summary %+v", s)
+	}
+	if s.Fable.Text != "0" || s.Fable.Tone != ChipDim || s.Fable.Icon != IconReset || !strings.HasPrefix(s.Fable.Tip, "No Fable resets held") {
+		t.Errorf("no Fable reset %+v", s.Fable)
 	}
 
 	// The plan's monthly credit from the billing page says "/mo", and its
 	// next grant tomorrow is no warning.
 	seat.Credit = &dash.Credit{Remaining: 20000, Currency: "USD", Monthly: true, ExpiresAt: ptrT(now.Add(20 * time.Hour))}
-	if s := SummaryOf([]dash.Account{seat}, now); s.API != (Chip{Text: "API $200/mo", Tone: ChipGood}) || s.ConsoleSignIn {
+	if s := SummaryOf([]dash.Account{seat}, now); s.API.Text != "API $200/mo" || s.API.Tone != ChipGood || s.ConsoleSignIn {
 		t.Errorf("monthly %+v", s.API)
 	}
-	// What is left of it waits for a Console sign-in.
+	// What is left of it waits for a Console sign-in: the cell asks for it.
 	seat.Credit.ConsoleSignedOut = true
-	if s := SummaryOf([]dash.Account{seat}, now); !s.ConsoleSignIn {
-		t.Error("the Console sign-in was not asked for")
+	if s := SummaryOf([]dash.Account{seat}, now); !s.ConsoleSignIn || s.API.Text != SignInConsole || s.API.Tone != ChipAsk || !strings.Contains(s.API.Tip, "Claude Console") {
+		t.Errorf("the Console sign-in was not asked for: %+v", s.API)
 	}
-	// What the Console says is left.
-	seat.Credit = &dash.Credit{Remaining: 12345, Currency: "USD", ExpiresAt: ptrT(now.Add(9 * 24 * time.Hour))}
-	if s := SummaryOf([]dash.Account{seat}, now); s.API != (Chip{Text: "API $123.45 left", Tone: ChipGood}) || s.ConsoleSignIn {
+	// What the Console says is left, with the grant and the plan on hover.
+	seat.Credit = &dash.Credit{Remaining: 9869, Total: ptrI(20000), Currency: "USD", ExpiresAt: ptrT(now.Add(9 * 24 * time.Hour)),
+		Plan: &dash.CreditPlan{Amount: 20000, NextGrantAt: ptrT(now.Add(10 * 24 * time.Hour))}}
+	s = SummaryOf([]dash.Account{seat}, now)
+	if s.API.Text != "API $98.69 left" || s.API.Tone != ChipGood || s.ConsoleSignIn {
 		t.Errorf("left %+v", s)
 	}
+	if want := "API credit: $98.69 of $200 left · expires " + tipDay(now.Add(9*24*time.Hour)) + " · $200 a month from the plan, next granted " + tipDay(now.Add(10*24*time.Hour)); s.API.Tip != want {
+		t.Errorf("tip %q, want %q", s.API.Tip, want)
+	}
 
-	// Nothing held, read from claude.ai: "no resets"; an unknown payer's
+	// Nothing held, read from claude.ai: two dim 0s; an unknown payer's
 	// tag is drawn off.
 	none := dash.Account{Provider: "anthropic", Payer: &dash.Payer{Code: "???", Unknown: true}, Readers: ok}
-	if s := SummaryOf([]dash.Account{none}, now); s.Resets != (Chip{Text: "no resets", Tone: ChipDim}) || s.Payer.Tone != ChipTagOff || s.API.Text != "" {
+	if s := SummaryOf([]dash.Account{none}, now); s.Fable.Text != "0" || s.Weekly.Text != "0" || s.Weekly.Tone != ChipDim || s.Payer.Tone != ChipTagOff || s.API.Text != "" {
 		t.Errorf("summary %+v", s)
 	}
-	// Claude Code's own record: one or more.
+	// Claude Code's own record: one or more, of no known kind.
 	some := dash.Account{Provider: "anthropic", Resets: []dash.Held{{AtLeast: true}}}
-	if s := SummaryOf([]dash.Account{some}, now); s.Resets.Text != "1+ resets" {
+	if s := SummaryOf([]dash.Account{some}, now); s.Weekly.Text != "1+" || s.Weekly.Tone != ChipGood || !strings.Contains(s.Weekly.Tip, "Claude Code") {
 		t.Errorf("summary %+v", s)
+	}
+	// A full reset counts with the weekly ones, each kind said on hover.
+	full := dash.Account{Provider: "anthropic", Resets: []dash.Held{{Kind: "Full", Count: 1}, {Kind: "Weekly", Count: 2}}, Readers: ok}
+	if s := SummaryOf([]dash.Account{full}, now); s.Weekly.Text != "3" || s.Weekly.Tip != "1 full reset: it refills the weekly and 5-hour limits · 2 weekly resets: each refills the overall weekly limit" {
+		t.Errorf("full %+v", s.Weekly)
 	}
 	// Not read, nothing known: nothing shown.
 	if s := SummaryOf([]dash.Account{{Provider: "openai"}}, now); s != (AccountSummary{}) {
@@ -74,16 +96,24 @@ func TestSummaryOf(t *testing.T) {
 	}
 }
 
-// Each account is one row: its name, figures and sign-in state; each other
-// provider's row opens on its accounts by itself, closed until clicked.
+func ptrI(v int64) *int64 { return &v }
+
+// Each account is one row: its name, its API cell (the Console's) and its
+// resets cell (claude.ai's), each asking for its own sign-in; nothing says
+// where it is signed in. Each other provider's row opens on its accounts by
+// itself, closed until clicked.
 func TestAccountRows(t *testing.T) {
+	fable := Chip{Text: "2", Tone: ChipPurple, Icon: IconReset, Tip: "2 Fable resets"}
+	weekly := Chip{Text: "1", Tone: ChipGood, Icon: IconReset, Tip: "1 weekly reset"}
 	w := WebSection{Open: true,
 		Accounts: []WebAccount{
 			{Name: "one@example.com", State: WebSignedIn, Where: []string{WebHere},
-				Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}, API: Chip{Text: "API $84.12 left", Tone: ChipGood}, Resets: Chip{Text: "2 resets", Tone: ChipGood}}},
-			{Name: "two@example.com", Summary: AccountSummary{Resets: Chip{Text: "no resets", Tone: ChipDim}}},
+				Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}, API: Chip{Text: "API $84.12 left", Tone: ChipGood, Tip: "API credit"}, Fable: fable, Weekly: weekly}},
+			{Name: "two@example.com", State: WebSignedIn, Where: []string{"MINI"},
+				Summary: AccountSummary{API: Chip{Text: SignInConsole, Tone: ChipAsk}, ConsoleSignIn: true, Fable: fable, Weekly: weekly}},
+			{Name: "three@example.com", State: WebNeeded, Summary: AccountSummary{Fable: Chip{Text: "0", Tone: ChipDim, Icon: IconReset}}},
 		},
-		Others: []ProviderAccounts{{Provider: "openai", Name: "Codex", Accounts: []OtherAccount{{Name: "three@example.com", Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}}}}}},
+		Others: []ProviderAccounts{{Provider: "openai", Name: "Codex", Accounts: []OtherAccount{{Name: "four@example.com", Summary: AccountSummary{Payer: Chip{Text: "ACME", Tone: ChipTag}}}}}},
 	}
 	v := View{Machine: "STUDIO", Providers: []ProviderLine{{Provider: "anthropic", Name: "Claude"}, {Provider: "openai", Name: "Codex"}}}
 	rows := func() (got []string) {
@@ -99,23 +129,40 @@ func TestAccountRows(t *testing.T) {
 	}
 	want := []string{
 		"provider Claude fold=open claude-accounts",
-		"  [ACME] one@example.com   API $84.12 left · 2 resets   signed in here",
-		"  two@example.com                           no resets   sign in",
+		"  [ACME] one@example.com   API $84.12 left   Fable 2 · weekly 1",
+		"  two@example.com          sign in console   Fable 2 · weekly 1",
+		"  three@example.com                          sign in web",
 		"provider Codex fold=closed accounts-0",
 	}
 	if got := rows(); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+	cells := map[string][MaxChips]Chip{}
 	for _, l := range panel(v, w) {
-		if l.Row == RowAccount && l.Cells[0] == "one@example.com" && (l.Chips[ChipAPI].Text != "API $84.12 left" || l.Chips[ChipPayer].Text != "ACME") {
-			t.Errorf("chips %+v", l.Chips)
+		if l.Row == RowAccount {
+			cells[l.Cells[0]] = l.Chips
 		}
+	}
+	// The API cell opens the Console; the resets open claude.ai, as the row.
+	one := cells["one@example.com"]
+	if one[ChipAPI].Action != ConsoleAction(0) || one[ChipFable].Action != WebSignInAction(0) || one[ChipWeekly].Action != WebSignInAction(0) || one[ChipPayer].Text != "ACME" {
+		t.Errorf("one %+v", one)
+	}
+	if !strings.HasSuffix(one[ChipAPI].Tip, "Click for the Console's billing page.") || !strings.HasSuffix(one[ChipFable].Tip, "Click for claude.ai's usage page.") {
+		t.Errorf("one's notes %q %q", one[ChipAPI].Tip, one[ChipFable].Tip)
+	}
+	if two := cells["two@example.com"]; two[ChipAPI].Text != SignInConsole || two[ChipAPI].Action != ConsoleAction(1) || two[ChipFable].Text != "2" {
+		t.Errorf("two %+v", two)
+	}
+	// Read nowhere: the resets cell asks for claude.ai, its figures gone.
+	if three := cells["three@example.com"]; three[ChipFable].Text != "" || three[ChipWeekly].Text != SignInWeb || three[ChipWeekly].Tone != ChipAsk || three[ChipWeekly].Action != WebSignInAction(2) || three[ChipAPI].Text != "" {
+		t.Errorf("three %+v", three)
 	}
 	if !OthersAction(0).Stays() {
 		t.Error("opening a provider's accounts closes the popup")
 	}
 	w.OthersOpen = map[string]bool{"openai": true}
-	want = append(want[:3], "provider Codex fold=open accounts-0", "  [ACME] three@example.com")
+	want = append(want[:4], "provider Codex fold=open accounts-0", "  [ACME] four@example.com")
 	if got := rows(); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}

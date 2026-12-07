@@ -522,6 +522,27 @@ func (a *App) consoleSignIn(email string, line accountusage.SignInLine, from str
 	return nil
 }
 
+// openConsoleBilling opens the Console's billing page for a Claude account
+// here (accountusage.OpenConsoleBilling): in the profile signed in to the
+// Console for it here, else in the account's own, where the Console asks
+// for its sign-in first. The log never holds the email.
+func (a *App) openConsoleBilling(email string, line accountusage.SignInLine, from string) error {
+	var hashOf func(string) string
+	if sec, err := store.LoadSecrets(a.Home); err == nil {
+		if k := sec.Key(); len(k) > 0 {
+			hashOf = func(uuid string) string { return model.AccountHash(k, model.ProviderAnthropic, uuid) }
+		}
+	}
+	p, err := accountusage.OpenConsoleBilling(paths.Browser(a.Home), email, line, hashOf, a.Now())
+	if err != nil {
+		return err
+	}
+	if a.Log != nil {
+		a.Log.Printf("claude-web: Console billing window #%d opened from %s", p.Slot, from)
+	}
+	return nil
+}
+
 // signInWatchEvery is how often the desktop app looks at this machine's
 // sign-in windows (Desktop.watchSignIns).
 const signInWatchEvery = 2 * time.Second

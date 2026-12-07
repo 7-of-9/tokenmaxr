@@ -357,10 +357,16 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 			pTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			w.tracking = true
 		}
-		w.select_(hwnd, w.hoverAt(w.drawn, int32(int16(lp)), int32(int16(lp>>16))))
+		x, y := int32(int16(lp)), int32(int16(lp>>16))
+		w.select_(hwnd, w.hoverAt(w.drawn, x, y))
+		if w.tipAt(hwnd, x, y) {
+			pInvalidateRect.Call(hwnd, 0, 0)
+		}
 		return 0
 	case wmMouseLeave:
 		w.tracking = false
+		w.hideTip(hwnd)
+		w.hot = rect{}
 		w.select_(hwnd, tray.ActNone)
 		return 0
 	case wmSetCursor:
@@ -377,6 +383,7 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 			return 1
 		}
 	case wmLButtonUp, wmRButtonUp:
+		w.hideTip(hwnd)
 		w.do(hwnd, w.clickAt(w.drawn, int32(int16(lp)), int32(int16(lp>>16))))
 		return 0
 	case wmKeyDown:
@@ -395,6 +402,10 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case wmTimer:
+		if wp == timerTip {
+			w.showTip(hwnd)
+			return 0
+		}
 		var changed bool
 		pKillTimer.Call(hwnd, wp)
 		w.mu.Lock()
@@ -426,7 +437,7 @@ func windowProc(hwnd, m, wp, lp uintptr) uintptr {
 		w.redraw(hwnd)
 		return 0
 	case wmDestroy:
-		for _, t := range []uintptr{timerCopied, timerArmed} {
+		for _, t := range []uintptr{timerCopied, timerArmed, timerTip} {
 			pKillTimer.Call(hwnd, t)
 		}
 		pPostQuitMessage.Call(0)

@@ -513,6 +513,9 @@ func (a Action) String() string {
 	if i, ok := a.WebSignIn(); ok {
 		return "claude-sign-in-" + strconv.Itoa(i)
 	}
+	if i, ok := a.Console(); ok {
+		return "claude-console-" + strconv.Itoa(i)
+	}
 	if i, ok := a.OthersToggle(); ok {
 		return "accounts-" + strconv.Itoa(i)
 	}
@@ -539,6 +542,12 @@ func SheetText(lines []PanelLine, indent string) string {
 			b.WriteString("   [click: " + l.Action.String() + "]")
 		case l.Kind == LineActionOff:
 			b.WriteString("   [disabled]")
+		}
+		for _, c := range l.Chips {
+			// An account row's cells that do something of their own.
+			if c.Action != ActNone && c.Action != l.Action {
+				b.WriteString("   [" + c.Text + ": " + c.Action.String() + "]")
+			}
 		}
 		if l.Selected {
 			b.WriteString(" [selected]")

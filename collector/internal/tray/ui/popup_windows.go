@@ -242,14 +242,20 @@ func popupProc(hwnd, m, wp, lp uintptr) uintptr {
 			pTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tme)))
 			p.tracking = true
 		}
-		sel := p.hoverAt(p.drawn, int32(int16(lp)), int32(int16(lp>>16)))
-		if p.inClose(int32(int16(lp)), int32(int16(lp>>16))) {
+		x, y := int32(int16(lp)), int32(int16(lp>>16))
+		sel := p.hoverAt(p.drawn, x, y)
+		if p.inClose(x, y) {
 			sel = tray.ActNone
 		}
 		p.select_(hwnd, sel)
+		if p.tipAt(hwnd, x, y) {
+			pInvalidateRect.Call(hwnd, 0, 0)
+		}
 		return 0
 	case wmMouseLeave:
 		p.tracking = false
+		p.hideTip(hwnd)
+		p.hot = rect{}
 		p.select_(hwnd, tray.ActNone)
 		return 0
 	case wmSetCursor:
@@ -267,6 +273,7 @@ func popupProc(hwnd, m, wp, lp uintptr) uintptr {
 		}
 	case wmLButtonUp, wmRButtonUp:
 		x, y := int32(int16(lp)), int32(int16(lp>>16))
+		p.hideTip(hwnd)
 		if p.inClose(x, y) {
 			p.close(hwnd, "the ×")
 			return 0
@@ -292,6 +299,8 @@ func popupProc(hwnd, m, wp, lp uintptr) uintptr {
 		switch wp {
 		case timerOutside:
 			p.outside(hwnd)
+		case timerTip:
+			p.showTip(hwnd)
 		case timerCopied:
 			pKillTimer.Call(hwnd, timerCopied)
 			p.mu.Lock()
@@ -317,7 +326,7 @@ func popupProc(hwnd, m, wp, lp uintptr) uintptr {
 		p.close(hwnd, "display change or WM_CLOSE")
 		return 0
 	case wmDestroy:
-		for _, t := range []uintptr{timerOutside, timerCopied, timerArmed} {
+		for _, t := range []uintptr{timerOutside, timerCopied, timerArmed, timerTip} {
 			pKillTimer.Call(hwnd, t)
 		}
 		pPostQuitMessage.Call(0)

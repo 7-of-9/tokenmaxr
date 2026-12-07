@@ -24,6 +24,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -91,8 +92,9 @@ type sheet struct {
 	dpi     uint32
 	// text is the rows' font, small the buttons', labels' and build line's,
 	// title the navigation bar's (titleSmall when a long machine name needs
-	// the room); symbol, dot and other draw what those do not hold.
-	text, small, title, titleSmall, symbol, dot, other face
+	// the room); symbol, dot and other draw what those do not hold; icon is
+	// a held reset's arrow.
+	text, small, title, titleSmall, symbol, dot, other, icon face
 	// brand are the header icons (tray.BrandIcon), green and red, at
 	// brandSize px.
 	brand     [2]uintptr
@@ -108,13 +110,30 @@ type sheet struct {
 	// main window only.
 	wide    int32
 	wideDPI uint32
-	// saysW, resetsW and apiW are the account rows' columns, measured for
-	// each paint (accountColumns).
-	saysW, resetsW, apiW int32
+	// apiW, fableW, weeklyW and resetsW are the account rows' columns,
+	// measured for each paint (accountColumns).
+	apiW, fableW, weeklyW, resetsW int32
+	// cells are the account rows' cells where they were last drawn, for a
+	// click on one and its note on hover; tip is the cell under the mouse
+	// (tipAt), whose note shows once tipOn.
+	cells []cellBox
+	tip   cellBox
+	tipOn bool
+	// hot is the cell under the mouse that a click would run: it is lit
+	// alone, not its row (hoverAt).
+	hot rect
 	// pills are the navigation bar's buttons, sel the row or button under
 	// the mouse or keyboard.
 	pills []pillBox
 	sel   tray.Action
+}
+
+// cellBox is an account row's cell where it was drawn: what a click on it
+// does and its note.
+type cellBox struct {
+	r   rect
+	act tray.Action
+	tip string
 }
 
 // scale is v at 96 DPI in the sheet's DPI.
@@ -158,20 +177,79 @@ func (s *sheet) pillAt(x, y int32) tray.Action {
 	return tray.ActNone
 }
 
-// clickAt is what a click at x, y does: a button, a link or a row.
+// clickAt is what a click at x, y does: a button, an account row's cell, a
+// link or a row.
 func (s *sheet) clickAt(rows []tray.PanelLine, x, y int32) tray.Action {
 	if a := s.pillAt(x, y); a != tray.ActNone {
 		return a
 	}
+	if c := s.cellAt(x, y); c.act != tray.ActNone {
+		return c.act
+	}
 	return s.m.ClickAt(rows, int(x), int(y))
 }
 
-// hoverAt is what the mouse highlights at x, y: a button or an action row.
+// hoverAt is what the mouse highlights at x, y: a button, an account row's
+// cell (lit alone: hot) or an action row.
 func (s *sheet) hoverAt(rows []tray.PanelLine, x, y int32) tray.Action {
+	s.hot = rect{}
 	if a := s.pillAt(x, y); a != tray.ActNone {
 		return a
 	}
+	if c := s.cellAt(x, y); c.act != tray.ActNone {
+		s.hot = c.r
+		return c.act
+	}
 	return s.m.HoverAt(rows, int(y))
+}
+
+// cellAt is the account row's cell under x, y (an empty one: none).
+func (s *sheet) cellAt(x, y int32) cellBox {
+	for _, c := range s.cells {
+		if x >= c.r.Left && x < c.r.Right && y >= c.r.Top && y < c.r.Bottom {
+			return c
+		}
+	}
+	return cellBox{}
+}
+
+// tipDelay is how long the mouse rests on a cell before its note shows.
+const tipDelay = 450 * time.Millisecond
+
+// tipAt follows the mouse at x, y for the cells' notes: onto a cell with a
+// note, the note shows after tipDelay (timerTip, showTip); off it, at once
+// gone. It reports whether a note that showed went (a repaint is due).
+func (s *sheet) tipAt(hwnd uintptr, x, y int32) bool {
+	c := s.cellAt(x, y)
+	if c.tip == s.tip.tip && c.r == s.tip.r {
+		return false
+	}
+	was := s.tipOn
+	s.tip, s.tipOn = c, false
+	pKillTimer.Call(hwnd, timerTip)
+	if c.tip != "" {
+		pSetTimer.Call(hwnd, timerTip, uintptr(tipDelay/time.Millisecond), 0)
+	}
+	return was
+}
+
+// showTip shows the note of the cell under the mouse (timerTip).
+func (s *sheet) showTip(hwnd uintptr) {
+	pKillTimer.Call(hwnd, timerTip)
+	if s.tip.tip != "" && !s.tipOn {
+		s.tipOn = true
+		pInvalidateRect.Call(hwnd, 0, 0)
+	}
+}
+
+// hideTip takes the note away (the mouse left, or clicked).
+func (s *sheet) hideTip(hwnd uintptr) {
+	pKillTimer.Call(hwnd, timerTip)
+	was := s.tipOn
+	s.tip, s.tipOn = cellBox{}, false
+	if was {
+		pInvalidateRect.Call(hwnd, 0, 0)
+	}
 }
 
 // nav moves the keyboard's highlight: through the buttons, then the rows.
@@ -191,7 +269,7 @@ func (s *sheet) free() {
 }
 
 func (s *sheet) freeFonts() {
-	for _, f := range []*face{&s.text, &s.small, &s.title, &s.titleSmall, &s.symbol, &s.dot, &s.other} {
+	for _, f := range []*face{&s.text, &s.small, &s.title, &s.titleSmall, &s.symbol, &s.dot, &s.other, &s.icon} {
 		if f.h != 0 {
 			pDeleteObject.Call(f.h)
 		}
@@ -265,6 +343,7 @@ func (s *sheet) measure(hwnd uintptr, rows []tray.PanelLine) bool {
 		s.symbol = s.makeFace(hdc, faceSymbol, 13, normal)
 		s.dot = s.makeFace(hdc, faceSymbol, 9, normal)
 		s.other = s.makeFace(hdc, faceOther, 13, normal)
+		s.icon = s.makeFace(hdc, faceSymbol, 16, bold)
 	}
 	old, _, _ := pSelectObject.Call(hdc, s.text.h)
 	// The monospace advance: the table's columns, and the column under the
@@ -474,6 +553,7 @@ func (s *sheet) paint(hwnd uintptr, rows []tray.PanelLine) {
 	x0, x1 := pad, w-pad
 	col := func(n int) int32 { return x0 + int32(float64(n)*s.m.CharW) }
 	s.accountColumns(mem, rows)
+	s.cells = s.cells[:0]
 	head := tray.LineOK
 	y := pad
 	for i, l := range rows {
@@ -486,7 +566,7 @@ func (s *sheet) paint(hwnd uintptr, rows []tray.PanelLine) {
 			mid := y + rowH/2
 			fill(mem, rect{x0, mid, x1, mid + one}, colRule)
 		default:
-			if l.Selected {
+			if l.Selected && !(s.hot.Bottom > y && s.hot.Top < y+rowH) {
 				in := s.scale(8)
 				s.round(mem, rect{x0 - in, y, x1 + in, y + rowH}, s.scale(6), colHover, colHover)
 			}
@@ -494,6 +574,7 @@ func (s *sheet) paint(hwnd uintptr, rows []tray.PanelLine) {
 		}
 		y += rowH
 	}
+	s.paintTip(mem, w, h)
 
 	pBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), mem, 0, 0, srcCopy)
 	pSelectObject.Call(mem, oldFont)
@@ -613,36 +694,26 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 		return
 	case tray.RowAccount:
 		// One line (owner direction 2026-12-05): the payer's tag and the
-		// name, then the API credit and the unused resets in columns as
-		// wide as the widest of the rows, then the sign-in state at the
-		// right edge in a column as wide as the widest.
+		// name, then the API cell and the resets cell in columns as wide as
+		// the widest of the rows (owner direction 2026-12-07: two cells, one
+		// per sign-in, and nothing about where it is signed in). The resets
+		// are a purple reset icon and Fable's count, then a green one and the
+		// rest's, each in a column of its own so the counts line up.
 		top := mid(s.text)
-		says, c := l.Cells[1], colMuted
-		switch l.Tone {
-		case tray.ToneWarn:
-			says, c = says+" ›", colWarn
-			if l.Selected {
-				c = colWarnHot
-			}
-		}
-		s.outRight(hdc, s.text, x1, top, says, c)
-		if l.Tone == tray.ToneOK {
-			at := x1 - s.span(hdc, s.text, says) - s.span(hdc, s.dot, "●") - s.scale(7)
-			s.out(hdc, s.dot, at, mid(s.dot), "●", colAccent)
-		}
-		gap := s.scale(18)
+		gap := s.scale(26)
 		right := x1
-		if s.saysW > 0 {
-			right -= s.saysW + gap
+		fable, weekly := l.Chips[tray.ChipFable], l.Chips[tray.ChipWeekly]
+		if weekly.Text != "" {
+			s.drawChip(hdc, weekly, right, top, y, rowH)
 		}
-		if r := l.Chips[tray.ChipResets]; r.Text != "" {
-			s.outRight(hdc, s.text, right, top, r.Text, chipColor(r.Tone))
+		if fable.Text != "" && weekly.Tone != tray.ChipAsk {
+			s.drawChip(hdc, fable, right-s.weeklyW-s.scale(iconGap), top, y, rowH)
 		}
 		if s.resetsW > 0 {
 			right -= s.resetsW + gap
 		}
 		if a := l.Chips[tray.ChipAPI]; a.Text != "" {
-			s.outRight(hdc, s.text, right, top, a.Text, chipColor(a.Tone))
+			s.drawChip(hdc, a, right, top, y, rowH)
 		}
 		if s.apiW > 0 {
 			right -= s.apiW + gap
@@ -696,31 +767,144 @@ func (s *sheet) paintRow(hdc uintptr, l tray.PanelLine, y, rowH, x0, x1 int32, c
 	}
 }
 
+// iconGap is the room between the two resets columns, at 96 DPI.
+const iconGap = 14
+
+// resetGlyph is a held reset's icon: the page's circular arrow.
+const resetGlyph = "↻"
+
 // accountColumns measures the account rows' columns (paintRow's RowAccount):
-// the widest sign-in state, resets and API credit among rows.
+// the widest API cell, Fable count and other count among the rows, and the
+// resets cell, both counts or the sign-in it waits for.
 func (s *sheet) accountColumns(hdc uintptr, rows []tray.PanelLine) {
-	s.saysW, s.resetsW, s.apiW = 0, 0, 0
+	s.apiW, s.fableW, s.weeklyW, s.resetsW = 0, 0, 0, 0
+	ask := int32(0)
 	for _, l := range rows {
 		if l.Row != tray.RowAccount {
 			continue
 		}
-		if says := l.Cells[1]; says != "" {
-			w := s.span(hdc, s.text, says)
-			if l.Tone == tray.ToneWarn {
-				w = s.span(hdc, s.text, says+" ›")
-			}
-			if l.Tone == tray.ToneOK {
-				w += s.span(hdc, s.dot, "●") + s.scale(7)
-			}
-			s.saysW = max(s.saysW, w)
+		if a := l.Chips[tray.ChipAPI]; a.Text != "" {
+			s.apiW = max(s.apiW, s.chipW(hdc, a))
 		}
-		if t := l.Chips[tray.ChipResets].Text; t != "" {
-			s.resetsW = max(s.resetsW, s.span(hdc, s.text, t))
+		f, w := l.Chips[tray.ChipFable], l.Chips[tray.ChipWeekly]
+		if w.Tone == tray.ChipAsk {
+			ask = max(ask, s.chipW(hdc, w))
+			continue
 		}
-		if t := l.Chips[tray.ChipAPI].Text; t != "" {
-			s.apiW = max(s.apiW, s.span(hdc, s.text, t))
+		if f.Text != "" {
+			s.fableW = max(s.fableW, s.chipW(hdc, f))
+		}
+		if w.Text != "" {
+			s.weeklyW = max(s.weeklyW, s.chipW(hdc, w))
 		}
 	}
+	s.resetsW = s.weeklyW
+	if s.fableW > 0 {
+		s.resetsW += s.fableW + s.scale(iconGap)
+	}
+	s.resetsW = max(s.resetsW, ask)
+}
+
+// chipText is a cell's text as drawn: a sign-in it waits for points on.
+func chipText(c tray.Chip) string {
+	if c.Tone == tray.ChipAsk {
+		return c.Text + " ›"
+	}
+	return c.Text
+}
+
+// chipW is a cell's width: its icon and its text.
+func (s *sheet) chipW(hdc uintptr, c tray.Chip) int32 {
+	w := s.span(hdc, s.text, chipText(c))
+	if c.Icon == tray.IconReset {
+		w += s.span(hdc, s.icon, resetGlyph) + s.scale(3)
+	}
+	return w
+}
+
+// drawChip draws an account row's cell c ending at right, its text's top at
+// top, on the row at y (rowH high): lit under the mouse when a click on it
+// does something, and kept for clicks and its note (cells).
+func (s *sheet) drawChip(hdc uintptr, c tray.Chip, right, top, y, rowH int32) {
+	x := right - s.chipW(hdc, c)
+	box := rect{x - s.scale(7), y, right + s.scale(7), y + rowH}
+	hot := c.Action != tray.ActNone && c.Action == s.sel && box == s.hot
+	if hot {
+		s.round(hdc, box, s.scale(6), colHover, colHover)
+	}
+	ink := chipColor(c.Tone)
+	if hot && c.Tone == tray.ChipAsk {
+		ink = colWarnHot
+	}
+	if c.Icon == tray.IconReset {
+		x += s.out(hdc, s.icon, x, y+(rowH-s.icon.height)/2, resetGlyph, ink) + s.scale(3)
+	}
+	s.out(hdc, s.text, x, top, chipText(c), ink)
+	if c.Action != tray.ActNone || c.Tip != "" {
+		s.cells = append(s.cells, cellBox{r: box, act: c.Action, tip: c.Tip})
+	}
+}
+
+// paintTip draws the note of the cell under the mouse once it shows (tipOn),
+// in the navigation bar's black with the buttons' green edge, under the
+// cell, or over it where the sheet has no room below, kept inside the
+// sheet (w by h).
+func (s *sheet) paintTip(hdc uintptr, w, h int32) {
+	if !s.tipOn || s.tip.tip == "" {
+		return
+	}
+	// The cell as just drawn: gone (the rows changed), no note.
+	found := false
+	for _, c := range s.cells {
+		if c.tip == s.tip.tip && c.act == s.tip.act {
+			s.tip.r, found = c.r, true
+			break
+		}
+	}
+	if !found {
+		s.tipOn = false
+		return
+	}
+	pad, edge := s.scale(9), s.scale(8)
+	lines := s.wrap(hdc, s.small, s.tip.tip, min(w-2*edge, s.scale(430))-2*pad)
+	lh := s.small.height + s.scale(3)
+	bw := int32(0)
+	for _, ln := range lines {
+		bw = max(bw, s.span(hdc, s.small, ln))
+	}
+	bw += 2 * pad
+	bh := int32(len(lines))*lh - s.scale(3) + 2*pad
+	r := s.tip.r
+	x := max(edge, min(r.Right-bw, w-edge-bw))
+	y := r.Bottom + s.scale(4)
+	if y+bh > h-edge {
+		y = max(edge, r.Top-s.scale(4)-bh)
+	}
+	s.round(hdc, rect{x, y, x + bw, y + bh}, s.scale(6), colPillLine, colBand)
+	for i, ln := range lines {
+		s.out(hdc, s.small, x+pad, y+pad+int32(i)*lh, ln, colInk)
+	}
+}
+
+// wrap is str in lines no wider than w in f, broken between words.
+func (s *sheet) wrap(hdc uintptr, f face, str string, w int32) []string {
+	var lines []string
+	line := ""
+	for _, word := range strings.Fields(str) {
+		next := word
+		if line != "" {
+			next = line + " " + word
+		}
+		if line != "" && s.span(hdc, f, next) > w {
+			lines = append(lines, line)
+			next = word
+		}
+		line = next
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // tag draws a payer's code as a tag at x on a row of the text face and
@@ -749,6 +933,10 @@ func chipColor(t tray.ChipTone) uintptr {
 		return colWarn
 	case tray.ChipBad:
 		return colError
+	case tray.ChipPurple:
+		return colPurple
+	case tray.ChipAsk:
+		return colWarn
 	}
 	return colInk
 }

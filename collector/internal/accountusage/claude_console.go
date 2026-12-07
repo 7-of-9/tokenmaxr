@@ -41,6 +41,10 @@ var claudeConsoleBase = "https://platform.claude.com"
 func claudeConsolePage() string  { return claudeConsoleBase + "/robots.txt" }
 func claudeConsoleLogin() string { return claudeConsoleBase + "/login" }
 
+// claudeConsoleBilling is the Console's billing page (its own menu's link,
+// seen 2026-12-07), which lists the promotional credits.
+func claudeConsoleBilling() string { return claudeConsoleBase + "/spending/billing" }
+
 // How a profile's Console reading went: ConsoleOK, or ConsoleSignedOut (the
 // profile is not signed in to the Console, so what is left is not known).
 const (

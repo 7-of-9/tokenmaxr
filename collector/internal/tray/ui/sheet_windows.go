@@ -158,6 +158,9 @@ const (
 	vkDown          = 0x28
 	vkTab           = 0x09
 	tmeLeave        = 0x00000002
+	// timerTip shows a cell's note (sheet.tipAt): the popup's and the main
+	// window's other timers are 1 to 3.
+	timerTip = 4
 )
 
 // Colours (COLORREF 0x00BBGGRR): the website's. Its page ground and
@@ -182,6 +185,8 @@ var (
 	colHot      = rgb(0xff, 0xff, 0xff)
 	colArmedHot = rgb(0xff, 0x7b, 0x72)
 	colLink     = rgb(0x58, 0xa6, 0xff)
+	// colPurple is held Fable resets: the page's Fable battery.
+	colPurple = rgb(0xb4, 0x8c, 0xff)
 	// The navigation bar: black, a hairline of the title's green at a fifth
 	// of its strength, and the buttons' border at a third.
 	colBand     = rgb(0x00, 0x00, 0x00)
