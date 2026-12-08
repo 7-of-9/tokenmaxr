@@ -85,7 +85,7 @@ func askDesktop(req desktopReq, out any, timeout time.Duration) bool {
 	if err != nil {
 		return false
 	}
-	if req.Op == "key" {
+	if req.Op == "key" || req.Op == "type" {
 		return askKey(home, req, out, timeout)
 	}
 	if req.Op != "tabs" {
@@ -402,14 +402,18 @@ func serveKeys(ctx context.Context, home string, logf func(string, ...any)) {
 		b, rerr := os.ReadFile(p)
 		_ = os.Remove(p)
 		var req desktopReq
-		if err != nil || rerr != nil || time.Since(st.ModTime()) > keyReqFresh || json.Unmarshal(b, &req) != nil || req.Op != "key" {
+		if err != nil || rerr != nil || time.Since(st.ModTime()) > keyReqFresh || json.Unmarshal(b, &req) != nil || (req.Op != "key" && req.Op != "type") {
 			continue
 		}
 		r := Result{OK: true, Delivered: true}
-		if err := PressKey(ctx, req); err != nil {
+		press := PressKey
+		if req.Op == "type" {
+			press = TypeText
+		}
+		if err := press(ctx, req); err != nil {
 			r = Result{Said: err.Error()}
 		}
-		logf("walkie: key %s to %q: %s", req.Key, req.Name, r.Said)
+		logf("walkie: %s %s to %q: %s", req.Op, req.Key, req.Name, r.Said)
 		out, _ := json.Marshal(r)
 		resP := strings.TrimSuffix(p, ".req") + ".res"
 		if os.WriteFile(resP+".tmp", out, 0o600) == nil {
@@ -418,7 +422,72 @@ func serveKeys(ctx context.Context, home string, logf func(string, ...any)) {
 	}
 }
 
-// TypeText is a Mac's Ghostty only for now: elsewhere the message goes by the relay.
+// TypeText types req.Text into the session's console and presses enter, as
+// PressKey presses a key (so only the app, in the desktop session, can). The
+// text goes in as a bracketed paste, which Claude Code takes as one piece: a
+// line break in it is not an enter.
 func TypeText(ctx context.Context, req desktopReq) error {
-	return errors.New("walkie types into a terminal only on a Mac for now")
+	if req.Pid <= 0 || strings.TrimSpace(req.Text) == "" {
+		return errors.New("no process or no text")
+	}
+	text := strings.ReplaceAll(strings.ReplaceAll(req.Text, "\r\n", "\n"), "\x1b", "")
+	units := utf16.Encode([]rune("\x1b[200~" + text + "\x1b[201~"))
+	return writeConsole(req.Pid, func(put func(vk, ch uint16)) {
+		for _, u := range units {
+			if u == '\n' {
+				u = '\r' // inside a paste a carriage return is a line break
+			}
+			put(0, u)
+		}
+	}, func(put func(vk, ch uint16)) { put(0x0D, 0x0D) })
+}
+
+// writeConsole joins pid's console and writes key presses to its input: the
+// first batch, a pause for the program to take it in, then the second.
+func writeConsole(pid int, first, then func(put func(vk, ch uint16))) error {
+	type rec struct {
+		eventType uint16
+		_         uint16
+		down      int32
+		repeat    uint16
+		vk        uint16
+		scan      uint16
+		ch        uint16
+		ctrl      uint32
+	}
+	k32 := windows.NewLazySystemDLL("kernel32.dll")
+	free, attach, write := k32.NewProc("FreeConsole"), k32.NewProc("AttachConsole"), k32.NewProc("WriteConsoleInputW")
+	consoleMu.Lock()
+	defer consoleMu.Unlock()
+	free.Call()
+	if r, _, e := attach.Call(uintptr(pid)); r == 0 {
+		return errors.New("can't reach that session's console: " + e.Error())
+	}
+	defer free.Call()
+	name, _ := windows.UTF16PtrFromString("CONIN$")
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		return errors.New("can't open that session's console input: " + err.Error())
+	}
+	defer windows.CloseHandle(h)
+	send := func(fill func(put func(vk, ch uint16))) error {
+		var recs []rec
+		fill(func(vk, ch uint16) {
+			recs = append(recs, rec{eventType: 1, down: 1, repeat: 1, vk: vk, ch: ch}, rec{eventType: 1, down: 0, repeat: 1, vk: vk, ch: ch})
+		})
+		for len(recs) > 0 {
+			n := min(len(recs), 512)
+			var wrote uint32
+			if r, _, e := write.Call(uintptr(h), uintptr(unsafe.Pointer(&recs[0])), uintptr(n), uintptr(unsafe.Pointer(&wrote))); r == 0 || wrote == 0 {
+				return errors.New("the text was not taken: " + e.Error())
+			}
+			recs = recs[wrote:]
+		}
+		return nil
+	}
+	if err := send(first); err != nil {
+		return err
+	}
+	time.Sleep(300 * time.Millisecond)
+	return send(then)
 }

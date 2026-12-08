@@ -20,6 +20,12 @@ func TestPressKeyLive(t *testing.T) {
 	if k == "" {
 		k = "escape"
 	}
+	if text := os.Getenv("WALKIE_TYPE"); text != "" {
+		if err := TypeText(context.Background(), desktopReq{Text: text, Pid: pid}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if err := PressKey(context.Background(), desktopReq{Key: k, Pid: pid}); err != nil {
 		t.Fatal(err)
 	}

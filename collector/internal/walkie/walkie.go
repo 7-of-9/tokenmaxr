@@ -23,7 +23,8 @@
 //	type <name> <window> <tab>
 //	                        type the text on stdin into the terminal of the
 //	                        live session <name> (base64url) and press enter,
-//	                        as the owner would at it (a Mac's Ghostty only).
+//	                        as the owner would at it (a Mac's Ghostty tab,
+//	                        named by the hub; on Windows its console).
 //	key <name> <key> [<window> <tab>]
 //	                        press one key in the terminal of the live session
 //	                        <name> (base64url), as the owner would at it:
@@ -400,16 +401,55 @@ func typeText(ctx context.Context, dir, name64, window, index string, stdin io.R
 	}
 	n, _ := strconv.Atoi(index)
 	req := desktopReq{Op: "type", Name: name, Text: text, Window: window, Index: n, Pid: target.Pid, Dir: target.Cwd}
+	path := transcript(dir, *target)
+	var before int64
+	if st, err := os.Stat(path); err == nil {
+		before = st.Size()
+	}
 	var r Result
+	defer func() {
+		// Typed is not yet arrived (one message of six went nowhere on dragon-reborn, 9-Dec-2026): it has arrived
+		// when the transcript shows it, as a prompt or in Claude Code's queue. Otherwise walkie says it can't confirm.
+		if r.OK {
+			r.Delivered = typedArrived(path, before, text)
+			if !r.Delivered {
+				r.Said = "typed, but it has not shown in the session yet"
+			}
+		}
+		w.say(r)
+	}()
 	if !askDesktop(req, &r, 20*time.Second) {
 		if err := TypeText(ctx, req); err != nil {
 			r = Result{Said: err.Error()}
+			if runtime.GOOS == "windows" {
+				r.Said = "the tokenmaxr app on that desktop did not answer (it types the text): is it running?"
+			}
 		} else {
 			r = Result{OK: true, Delivered: true}
 		}
 	}
-	w.say(r)
 	return 0
+}
+
+// typedArrived looks for the start of text in what the transcript gained, for
+// up to 5 s. A text with no plain start to look for counts as arrived.
+func typedArrived(path string, from int64, text string) bool {
+	needle := strings.TrimSpace(plain.FindString(text))
+	if len(needle) > 40 {
+		needle = needle[:40]
+	}
+	if len(needle) < 6 || path == "" {
+		return true
+	}
+	for i := 0; i < 10; i++ {
+		if st, err := os.Stat(path); err == nil && st.Size() > from {
+			if b, err := readRange(path, from, min(st.Size()-from, 4<<20)); err == nil && strings.Contains(string(b), needle) {
+				return true
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return false
 }
 
 // key presses one key in a live session's terminal (owner direction 9-Dec-2026:
