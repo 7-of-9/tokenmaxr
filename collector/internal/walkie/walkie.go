@@ -46,6 +46,10 @@ var (
 	Poll     = 500 * time.Millisecond
 )
 
+// TokenFile, in tokenmaxr's folder, may hold a token from "claude setup-token"
+// for the relay, where the machine's login can't be read over SSH (a Mac).
+const TokenFile = "walkie-relay-token"
+
 const (
 	relayName   = "walkie"  // the relay session's name; never listed
 	tailBytes   = 96 << 10  // the end of a transcript board sends
@@ -322,8 +326,10 @@ func send(ctx context.Context, dir string, getenv func(string) string, name64, m
 	body := marker + text
 
 	relay := filepath.Join(os.TempDir(), "tokenmaxr-walkie")
+	tokenFile := ""
 	if home, err := paths.DefaultHome(); err == nil {
 		relay = filepath.Join(home, "walkie-relay")
+		tokenFile = filepath.Join(home, TokenFile)
 	}
 	if err := os.MkdirAll(relay, 0o700); err != nil {
 		w.say(map[string]any{"ok": false, "said": err.Error()})
@@ -338,10 +344,20 @@ func send(ctx context.Context, dir string, getenv func(string) string, name64, m
 	cmd := exec.CommandContext(cctx, claudePath(), flags...)
 	cmd.Dir = relay
 	cmd.Env = withoutVar(os.Environ(), "ANTHROPIC_API_KEY") // the machine's own Claude login
+	// Over SSH a Mac won't hand Claude Code its login from the Keychain; a token
+	// from "claude setup-token" (the same account) saved in TokenFile stands in.
+	if getenv("CLAUDE_CODE_OAUTH_TOKEN") == "" && tokenFile != "" {
+		if b, err := os.ReadFile(tokenFile); err == nil && strings.TrimSpace(string(b)) != "" {
+			cmd.Env = append(cmd.Env, "CLAUDE_CODE_OAUTH_TOKEN="+strings.TrimSpace(string(b)))
+		}
+	}
 	cmd.Stdin = strings.NewReader(fmt.Sprintf(relayPrompt, name, body))
 	out, _ := cmd.CombinedOutput()
 	said := strings.TrimSpace(string(out))
 	ok := regexp.MustCompile(`(?i)\bsent\b`).MatchString(said)
+	if !ok && strings.Contains(said, "Not logged in") && tokenFile != "" {
+		said = "claude is not logged in over SSH here (a Mac keeps the login in the Keychain): run `claude setup-token` and save the token in " + tokenFile
+	}
 
 	delivered := false
 	if t := transcript(dir, *target); ok && t != "" {
