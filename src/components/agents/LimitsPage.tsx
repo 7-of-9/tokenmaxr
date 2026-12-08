@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import LoadingIndicator from '../LoadingIndicator'
-import { money, resetCount, signInLink, consoleLink, activityKey, activityReading, mockActivity, type AccountActivity, accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, mockLimits, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, scopedWeekMeters, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
+import { money, resetCount, signInLink, consoleLink, activityKey, activityReading, type AccountActivity, type HeldResets, accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, scopedWeekMeters, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
 import TokensShell from './TokensShell'
 import AuthGate from './AuthGate'
 import { LOCAL_PREFS, useTokensSite, type SitePrefs } from './site'
@@ -30,8 +30,8 @@ function readTracking(prefs: SitePrefs, key: string): AccountTracking {
 }
 
 /** Remember every initial choice, so a meter expiring never moves an account out of view. */
-function useTracking(accounts: Account[], mock: boolean, prefs: SitePrefs) {
-  const key = `${TRACKING_KEY}${mock ? '.mock' : ''}`
+function useTracking(accounts: Account[], prefs: SitePrefs) {
+  const key = TRACKING_KEY
   const [stored, setStored] = useState(() => ({ key, choices: readTracking(prefs, key) }))
   const [saveFailed, setSaveFailed] = useState(false)
   const choices = stored.key === key ? stored.choices : readTracking(prefs, key)
@@ -57,7 +57,7 @@ function useTracking(accounts: Account[], mock: boolean, prefs: SitePrefs) {
   // choice; a tracked one may only be the default).
   const { loadTracking, saveTracking } = useUsageSource()
   useEffect(() => {
-    if (mock || !loadTracking || !saveTracking) return
+    if (!loadTracking || !saveTracking) return
     let live = true
     const synced = `${key}.synced`
     ;(async () => {
@@ -74,11 +74,11 @@ function useTracking(accounts: Account[], mock: boolean, prefs: SitePrefs) {
       if (live) setStored(previous => ({ key, choices: { ...(previous.key === key ? previous.choices : local), ...all } }))
     })().catch(() => undefined)
     return () => { live = false }
-  }, [key, mock, prefs, loadTracking, saveTracking])
+  }, [key, prefs, loadTracking, saveTracking])
   const setTracked = (account: Account, tracked: boolean) => {
     const changed = { [accountTrackingKey(account)]: tracked }
     setStored(previous => ({ key, choices: { ...(previous.key === key ? previous.choices : readTracking(prefs, key)), ...changed } }))
-    if (!mock && saveTracking) saveTracking(changed).catch(() => undefined)
+    if (saveTracking) saveTracking(changed).catch(() => undefined)
   }
   return { choices, setTracked, saveFailed }
 }
@@ -104,18 +104,11 @@ function useNow(): number {
  * How hard each account is working (GET /api/limits/activity), read with the limits every minute. Undefined while
  * unknown, or where the source has none or it fails: the activity gears then stay off rather than read "asleep".
  */
-function useActivity(mock: boolean, accounts: Account[], reloadKey: number, authKey: string) {
+function useActivity(reloadKey: number, authKey: string) {
   const source = useUsageSource()
   const [activity, setActivity] = useState<Map<string, AccountActivity>>()
-  const mockKeys = mock ? accounts.map(a => a.key).join('\n') : ''
-  const mockAccounts = useRef(accounts)
-  mockAccounts.current = accounts
   useEffect(() => {
     const index = (list: AccountActivity[]) => new Map(list.map(a => [`${a.provider}|${a.acct}`, a]))
-    if (mock) {
-      setActivity(mockKeys ? mockActivity(mockAccounts.current, Date.now()) : undefined)
-      return
-    }
     const fetchActivity = source.fetchActivity
     if (!fetchActivity) return setActivity(undefined)
     let cancelled = false
@@ -130,12 +123,12 @@ function useActivity(mock: boolean, accounts: Account[], reloadKey: number, auth
       window.clearInterval(timer)
       controller.abort()
     }
-  }, [mock, mockKeys, reloadKey, authKey, source])
+  }, [reloadKey, authKey, source])
   return activity
 }
 
 /** The owner's limits from the page's source (d0m1.com: GET /api/limits; GitHub Pages: the decrypted owner files). */
-function useLimits(mock: boolean, reloadKey: number, authKey: string) {
+function useLimits(reloadKey: number, authKey: string) {
   const source = useUsageSource()
   const site = useTokensSite()
   const onDenied = useRef(site.onDenied)
@@ -143,11 +136,6 @@ function useLimits(mock: boolean, reloadKey: number, authKey: string) {
   const [load, setLoad] = useState<Load>({ status: 'loading' })
   const [refreshing, setRefreshing] = useState(false)
   useEffect(() => {
-    if (mock) {
-      setLoad({ status: 'ok', items: mockLimits(Date.now()), at: Date.now() })
-      setRefreshing(false)
-      return
-    }
     const fetchLimits = source.fetchLimits
     if (!fetchLimits) {
       setLoad({ status: 'unauthorized' })
@@ -186,7 +174,7 @@ function useLimits(mock: boolean, reloadKey: number, authKey: string) {
       window.clearInterval(timer)
       controller?.abort()
     }
-  }, [mock, reloadKey, authKey, source])
+  }, [reloadKey, authKey, source])
   return { load, refreshing }
 }
 
@@ -199,13 +187,16 @@ const FULL_DATE = new Intl.DateTimeFormat('en-GB', {
 const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 /** Source percentages are used; the gauge deliberately shows the quota still available. */
-function WeeklyBar({ meter, label, quota = 'weekly quota', color, trailing }: { meter: Meter & { used: number }; label: string; quota?: string; color?: string; trailing?: React.ReactNode }) {
+function WeeklyBar({ meter, label, quota = 'weekly quota', color, leading, trailing }: { meter: Meter & { used: number }; label: string; quota?: string; color?: string; leading?: React.ReactNode; trailing?: React.ReactNode }) {
   const available = availablePercent(meter)
   const percent = Math.round(available)
   const style = { '--meter-color': color ?? severityColor(1 - available / 100) } as CSSProperties
   return (
-    <div className={`limits-bar${trailing !== undefined ? ' has-trailing' : ''}`} style={style} title={`${percent}% of the ${quota} available`}>
-      <span className="limits-bar__pct">{percent}<span>%</span></span>
+    <div className={`limits-bar${trailing !== undefined ? ' has-trailing' : ''}${leading !== undefined ? ' has-leading' : ''}`} style={style} title={`${percent}% of the ${quota} available`}>
+      {/* the Weekly reset icon sits right against the %, whatever its width (owner direction 7-Dec-2026) */}
+      {leading !== undefined
+        ? <span className="limits-bar__lead">{leading}<span className="limits-bar__pct">{percent}<span>%</span></span></span>
+        : <span className="limits-bar__pct">{percent}<span>%</span></span>}
       {/* No bar at 0%: an empty bar is noise (owner direction 2026-10-11). */}
       {percent > 0 ? <div className="limits-bar__track" role="progressbar" aria-label={`${label}: ${quota} available`}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={`${percent}% available`}>
@@ -236,8 +227,8 @@ function ScopeBattery({ account, week }: { account: Account; week?: Meter }) {
 }
 
 /** The account's activity gear; hidden (space kept) while its activity is unknown. */
-function AccountActivityGear({ account, activity, now, mock }: { account: Account; activity?: Map<string, AccountActivity>; now: number; mock: boolean }) {
-  const key = activityKey(account, mock)
+function AccountActivityGear({ account, activity, now }: { account: Account; activity?: Map<string, AccountActivity>; now: number }) {
+  const key = activityKey(account)
   return <ActivityGear reading={activity && key ? activityReading(activity.get(key), now) : undefined} />
 }
 
@@ -345,19 +336,13 @@ function ReaderNote({ account }: { account: Account }) {
   // The row says only which sign-in is missing (owner direction 2026-12-07, as in the app: "sign in web"); how it
   // stands goes in the note.
   const tone = warn ? ' is-warn' : ''
-  const where = `Sign in to claude.ai as ${who} in Chrome on any computer running tokenmaxr (0.4.59 or later, its remote debugging on): one sign-in on any machine counts, and its name then shows under the resets.`
+  const where = `Sign in to claude.ai as ${who} in Chrome on any computer running tokenmaxr (0.4.59 or later, its remote debugging on): one sign-in on any machine counts.`
   if (!SIGN_IN_LINKS) {
     const tip = `${why} ${where}`
     return <span className={`limits-reader${tone}`} title={tip} role="note" aria-label={tip}>sign in web</span>
   }
   const tip = `${why} Click to open claude.ai's sign-in in Chrome on this computer (tokenmaxr asks Chrome; Chrome asks before it opens tokenmaxr). ${where}`
   return <a className={`limits-reader is-link${tone}`} href={signInLink(account)} title={tip} aria-label={tip}>sign in web</a>
-}
-
-/** The machines a cell's figures come from, in small type under it (owner direction 2026-12-07, as in the app). */
-function MachineNote({ on }: { on: string }) {
-  if (!on) return null
-  return <span className="limits-on" title={on}>{on}</span>
 }
 
 /** Where and when claude.ai was read for an account: "STUDIO 5 Dec, 07:36, MINI 5 Dec, 07:10". */
@@ -375,53 +360,44 @@ function NoResets({ account }: { account: Account }) {
 }
 
 /**
- * A Claude account's resets as the app shows them (owner direction 2026-12-07: "the purple reset icon and the count,
- * and the green reset icon and the count. Purple is for Fable resets, green is for overall weekly resets ... not even
- * the word reset"): a purple ↻ and the Fable resets held, a green ↻ and every other kind together (the weekly one
- * with the rare full or 5-hour one), each kind and its use-by date on hover, the machines that read claude.ai in small
- * type under it; "sign in web" when no machine reads the account there.
+ * Held resets drawn as icons by the gauge (owner direction 7-Dec-2026), in place of the tag that held them: Claude's
+ * Fable resets in purple right of the Fable battery; every other kind (Weekly, Codex's Full resets, and Claude Code's
+ * own record, which says only that one or more is held: "1+") green, left of the week's %. Each a counter-clockwise
+ * reset icon with a small count; none held, nothing drawn (the % keeps its place, so the icons line up).
  */
-function ClaudeResets({ account, now }: { account: Account; now: number }) {
-  const readers = account.readers.filter(r => r.state === 'ok')
-  if (readers.length === 0) {
-    return <span className="limits-resets-cell"><span className="limits-resets-group"><ReaderNote account={account} /></span></span>
-  }
-  const fable = account.resets.filter(held => /fable/i.test(held.kind))
-  const rest = account.resets.filter(held => !/fable/i.test(held.kind))
-  const sum = (list: typeof account.resets) => list.reduce((n, held) => n + held.count, 0)
-  const atLeast = rest.some(held => held.atLeast)
-  const first = account.resets.map(held => held.expiresAt).filter((at): at is number => at !== null).sort((a, b) => a - b)[0] ?? null
-  const soon = first !== null && first - now < 2 * 86_400_000 ? ' is-soon' : ''
-  const kinds = account.resets.map(held => [
-    held.atLeast ? 'Claude Code reports an unused reset, not how many or of which kind' : `${held.count} ${held.kind || 'limit reset'}`,
-    held.expiresAt !== null ? `use by ${RESET_DATE.format(new Date(held.expiresAt))}` : '',
-  ].filter(Boolean).join(', ')).join(' · ')
+const kindName = (held: HeldResets) => held.atLeast ? '' : held.kind.replace(/\s*resets?$/i, '').trim()
+const iconSlot = (account: Account, held: HeldResets): 'weekly' | 'fable' => account.provider === 'anthropic' && kindName(held).toLowerCase() === 'fable' ? 'fable' : 'weekly'
+// counter-clockwise: a reset turns the clock back (owner direction 7-Dec-2026)
+const RESET_ICON = <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8a5 5 0 1 0 1.5-3.6M3 2.5v3h3" /></svg>
+
+function ResetIcon({ account, which }: { account: Account; which: 'weekly' | 'fable' }) {
+  const held = account.resets.filter(h => h.count > 0 && iconSlot(account, h) === which)
+  if (!held.length) return null
   const page = RESET_PAGE[account.provider]
+  const count = held.reduce((n, h) => n + h.count, 0)
+  const atLeast = held.some(h => h.atLeast)
   const tip = [
-    `Fable resets (purple) refill the Fable week; weekly resets (green) refill the whole week`,
-    kinds || 'no unused limit resets',
-    `read from claude.ai on ${readOn(account)}`,
+    ...held.map(h => [
+      h.atLeast ? `at least ${h.count} limit reset${h.count === 1 ? '' : 's'} (Claude Code reports one is held, not how many or of which kind)` : `${h.count} ${kindName(h) || 'limit'} reset${h.count === 1 ? '' : 's'} available`,
+      h.expiresAt !== null ? `use by ${RESET_DATE.format(new Date(h.expiresAt))}` : '',
+    ].filter(Boolean).join(', ')),
     page ? `opens ${page.site}: be signed in there as ${account.email || 'this account'} to use one` : '',
+    account.readers.some(r => r.state === 'ok') ? `read from claude.ai on ${readOn(account)}` : '',
   ].filter(Boolean).join(' · ')
-  const icon = <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" /></svg>
-  const pair = (n: number, kind: string, plus = false) =>
-    <span className={`limits-resets__${kind}${n === 0 && !plus ? ' is-zero' : ''}`}>{icon}<strong>{n}{plus ? '+' : ''}</strong></span>
-  const body = <>{pair(sum(fable), 'fable')}{pair(sum(rest), 'week', atLeast)}</>
-  return <span className="limits-resets-cell">
-    <span className="limits-resets-group">
-      {page
-        ? <a className={`limits-resets is-pair${soon}`} href={page.url} target="_blank" rel="noreferrer noopener" title={tip} aria-label={tip}>{body}</a>
-        : <span className={`limits-resets is-pair${soon}`} title={tip} role="img" aria-label={tip}>{body}</span>}
-    </span>
-    <MachineNote on={readers.map(r => r.machine).join(', ')} />
-  </span>
+  const cls = `limits-reset-icon limits-reset-icon--${which}`
+  const body = <>{RESET_ICON}<span className="limits-reset-icon__n">{count}{atLeast ? '+' : ''}</span></>
+  return page
+    ? <a className={cls} href={page.url} target="_blank" rel="noreferrer noopener" title={tip} aria-label={tip} onClick={e => e.stopPropagation()}>{body}</a>
+    : <span className={cls} title={tip} role="img" aria-label={tip}>{body}</span>
 }
 
-function ResetsTag({ account, now }: { account: Account; now: number }) {
+function ResetsTag({ account: whole, now, iconsShown = false }: { account: Account; now: number; iconsShown?: boolean }) {
+  // with the gauge drawn, every held reset is one of its icons (ResetIcon); the tag is for rows without a gauge
+  const account = iconsShown ? { ...whole, resets: [] } : whole
+  const shownAsIcons = iconsShown && whole.resets.length > 0
   const count = resetCount(account)
   const note = <ReaderNote account={account} />
-  if (account.provider === 'anthropic') return <ClaudeResets account={account} now={now} />
-  if (count === 0) return <span className="limits-resets-group">{note}<NoResets account={account} /></span>
+  if (count === 0) return <span className="limits-resets-group">{note}{!shownAsIcons && <NoResets account={account} />}</span>
   const first = account.resets[0].expiresAt
   // Claude Code records only that a reset is held, not how many: "1+".
   const atLeast = account.resets.some(held => held.atLeast)
@@ -439,7 +415,7 @@ function ResetsTag({ account, now }: { account: Account; now: number }) {
   const soon = first !== null && first - now < 2 * 86_400_000 ? ' is-soon' : ''
   // Each kind by name when the source names them ("2 Fable · 1 Weekly", "2 Full resets"); else the count alone.
   const named = account.resets.map(held => ({ held, name: held.atLeast ? '' : held.kind.replace(/\s*resets?$/i, '').trim() }))
-  const icon = <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" /></svg>
+  const icon = RESET_ICON
   const body = named.every(({ name }) => name)
     ? <>{icon}{named.map(({ held, name }, i) => <span key={held.key}>{i > 0 && <span className="limits-resets__sep" aria-hidden="true">·</span>}<strong>{held.count}</strong> {name}</span>)}{named.length === 1 && ` reset${count === 1 ? '' : 's'}`}</>
     : <>{icon}<span><strong>{count}{atLeast ? '+' : ''}</strong> reset{count === 1 && !atLeast ? '' : 's'}</span></>
@@ -486,7 +462,7 @@ function CreditTag({ account }: { account: Account }) {
     <span>API</span>{amount}{credit.monthly ? '/mo' : <span>left</span>}
   </span>
   if (!credit.consoleSignedOut) {
-    return credit.machine ? <span className="limits-cell">{tag}<MachineNote on={credit.machine} /></span> : tag
+    return tag
   }
   return <ConsoleSignIn account={account} why={`What is left of the plan's ${amount} a month is only on the Claude Console (platform.claude.com), which no machine's Chrome is signed in to for this account.`} />
 }
@@ -497,7 +473,7 @@ function CreditTag({ account }: { account: Account }) {
  */
 function ConsoleSignIn({ account, why }: { account: Account; why: string }) {
   const who = account.email || 'this account'
-  const where = `Sign in to the Console as ${who} in Chrome on any computer running tokenmaxr (0.4.59 or later, its remote debugging on): what is left then shows here within minutes, with that machine's name under it.`
+  const where = `Sign in to the Console as ${who} in Chrome on any computer running tokenmaxr (0.4.59 or later, its remote debugging on): what is left then shows here within minutes.`
   if (!SIGN_IN_LINKS || !account.acct) {
     const tip = `${why} ${where}`
     return <span className="limits-reader" title={tip} role="note" aria-label={tip}>sign in console</span>
@@ -546,24 +522,27 @@ function AccountLine({ account, now, onTrack, expansion }: { account: Account; n
         <div className="limits-line__who">
         <span className="limits-track">
           <input type="checkbox" checked onChange={() => onTrack(account, false)} aria-label={`Track ${account.tool} ${account.label ? accountName(account) : 'unknown account'}`} />
-          <AccountActivityGear account={account} activity={expansion.activity} now={now} mock={expansion.mock} />
+          <AccountActivityGear account={account} activity={expansion.activity} now={now} />
           <span className={emailClass(account)} title={accountName(account)}>{account.email || 'Unknown account'}</span>
         </span>
         <PayerTag account={account} />
         <span className="limits-plan">{account.plan || 'Plan unavailable'}</span>
         <CreditTag account={account} />
         <OrgName account={account} />
-        <span className={`limits-reading${oldReading ? ' is-old' : ''}`} title={`Reading from ${FULL_DATE.format(new Date(observedAt))}`}>
+        {/* a fresh reading says nothing (owner direction 8-Dec-2026: the web is simple); only an old one is flagged */}
+        {oldReading && <span className="limits-reading is-old" title={`Reading from ${FULL_DATE.format(new Date(observedAt))}`}>
           read {ago(observedAt, now)}
-        </span>
+        </span>}
         {week?.passedAt !== undefined && <span className="limits-fresh" title={`The weekly reset the last reading named passed at ${FULL_DATE.format(new Date(week.passedAt))}: a full week since`}>
           reset {RESET_DATE.format(new Date(Math.round(week.passedAt / 60_000) * 60_000))} · full
         </span>}
         {week?.detail && <span className="limits-line__detail">{week.detail}</span>}
-        <ResetsTag account={account} now={now} />
+        <ResetsTag account={account} now={now} iconsShown={!!week} />
       </div>
       {week ? <>
-        <WeeklyBar meter={week} label={accountName(account)} trailing={account.provider === 'anthropic' ? <ScopeBattery account={account} week={week} /> : undefined} />
+        <WeeklyBar meter={week} label={accountName(account)}
+          leading={<ResetIcon account={account} which="weekly" />}
+          trailing={account.provider === 'anthropic' ? <span className="limits-bar__trail"><ScopeBattery account={account} week={week} /><ResetIcon account={account} which="fable" /></span> : undefined} />
         <LimitedFor meter={account.blockedBy?.window === 'session' ? account.blockedBy : undefined} now={now} />
         <ResetCountdown meter={week} now={now} />
       </> : <div className="limits-no-reading">{account.week?.lapsed ? 'Reset passed · awaiting a new reading' : 'No weekly reading available'}</div>}
@@ -629,22 +608,20 @@ function OtherAccounts({ accounts, now, onTrack, expansion }: { accounts: Accoun
 }
 
 const LimitsPage = () => {
-  const [searchParams] = useSearchParams()
-  const mock = searchParams.get('mock') === '1'
   const site = useTokensSite()
   const owner = site.useOwner()
   const [reloadKey, setReloadKey] = useState(0)
-  const { load, refreshing } = useLimits(mock, reloadKey, owner.key)
+  const { load, refreshing } = useLimits(reloadKey, owner.key)
 
   const items = load.status === 'ok' || load.status === 'error' ? load.items : undefined
   const now = useNow()
   const prefs = site.prefs ?? LOCAL_PREFS
   const planLabels = usePlanLabels(prefs)
   const accounts = useMemo(() => (items ? buildAccounts(items, now, planLabels) : []), [items, now, planLabels])
-  const { choices, setTracked, saveFailed } = useTracking(accounts, mock, prefs)
-  const usage = useProjectUsage(accounts, mock, reloadKey, owner.key)
-  const activity = useActivity(mock, accounts, reloadKey, owner.key)
-  const expansion: ProjectExpansionProps = { mock, usage, activity }
+  const { choices, setTracked, saveFailed } = useTracking(accounts, prefs)
+  const usage = useProjectUsage(accounts, reloadKey, owner.key)
+  const activity = useActivity(reloadKey, owner.key)
+  const expansion: ProjectExpansionProps = { usage, activity }
   const isTracked = (account: Account) => trackedChoice(choices, account)
   const tracked = accounts.filter(isTracked)
   const other = accounts.filter(account => !isTracked(account))
@@ -668,11 +645,6 @@ const LimitsPage = () => {
 
   return (
     <TokensShell crumbs={crumbs} className="agents-gh limits-page">
-      {mock && (
-        <div className="agents-testdata" role="status">
-          Test data: every account on this page is synthetic, for previewing the layout. None of it is real.
-        </div>
-      )}
       <ActivityGearDefs />
 
       <div className={`${site.sheet ? 'agents-panel ' : ''}agents-sheet`}>

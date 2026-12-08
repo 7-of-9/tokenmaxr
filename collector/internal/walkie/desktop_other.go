@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package walkie
 
@@ -7,24 +7,12 @@ import (
 	"time"
 )
 
-// Elsewhere an SSH login uses the machine's Claude login itself (Windows,
-// Linux): nothing to ask the app.
-
-type desktopReq struct {
-	Op   string `json:"op"`
-	Name string `json:"name,omitempty"`
-	Mode string `json:"mode,omitempty"`
-	Text string `json:"text,omitempty"`
-}
-
-// Tab is a terminal tab (only read on a Mac).
-type Tab struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
-	Dir   string `json:"dir"`
-}
+// Elsewhere (Linux) an SSH login uses the machine's Claude login itself and
+// there is no desktop app to ask.
 
 // ServeDesktop does nothing here.
 func ServeDesktop(ctx context.Context, home string, logf func(string, ...any)) {}
 
 func askDesktop(req desktopReq, out any, timeout time.Duration) bool { return false }
+
+func localTabs(ctx context.Context) ([]Tab, error) { return []Tab{}, nil }

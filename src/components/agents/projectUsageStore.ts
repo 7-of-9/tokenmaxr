@@ -1,7 +1,7 @@
 // Preload every period of every account, so expanding a row or choosing a period never touches the network.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LimitsDenied, scopedWeekMeters, type Account, type AccountActivity } from './limits'
-import { clearProjectCache, DEFAULT_PROJECT_RANGE, isProjectRange, mockProjectUsageSet, readProjectCache, writeProjectCache, type ProjectRange, type ProjectUsageResponse, type ProjectUsageSet } from './projectUsage'
+import { LimitsDenied, type Account, type AccountActivity } from './limits'
+import { clearProjectCache, DEFAULT_PROJECT_RANGE, isProjectRange, readProjectCache, writeProjectCache, type ProjectRange, type ProjectUsageResponse, type ProjectUsageSet } from './projectUsage'
 import { useUsageSource } from './source'
 import { LOCAL_PREFS, useTokensSite, type SitePrefs } from './site'
 
@@ -36,14 +36,13 @@ export interface ProjectUsageStore {
 }
 
 export interface ProjectExpansionProps {
-  mock: boolean
   usage: ProjectUsageStore
   /** Live activity per `provider|acct` (the activity gears); absent while unknown or where the source has none. */
   activity?: Map<string, AccountActivity>
 }
 
 /** resetMinute is rounded: readings of one reset differ by milliseconds, and each must not read again. */
-interface Target { accountKey: string; meterId: string; resetsAt: number; resetMinute: number; scope?: string }
+interface Target { accountKey: string; meterId: string; resetsAt: number; resetMinute: number }
 const RANGE_STORAGE = 'd0m1.tokens.projects.ranges'
 
 function savedRanges(prefs: SitePrefs): Record<string, ProjectRange> {
@@ -60,14 +59,14 @@ function savedRanges(prefs: SitePrefs): Record<string, ProjectRange> {
  * paints at once. Reads run a few at a time behind whatever is on screen and repeat every few minutes; a failed
  * refresh never replaces a good table. A new owner or source starts over; Refresh only reads again.
  */
-export function useProjectUsage(accounts: Account[], mock: boolean, reloadKey: number, authKey: string): ProjectUsageStore {
+export function useProjectUsage(accounts: Account[], reloadKey: number, authKey: string): ProjectUsageStore {
   const source = useUsageSource()
   const site = useTokensSite()
   const prefs = site.prefs ?? LOCAL_PREFS
   const onDenied = useRef(site.onDenied)
   onDenied.current = site.onDenied
   const fetchProjects = source.fetchLimitProjects
-  const supported = mock || !!fetchProjects
+  const supported = !!fetchProjects
   const [ranges, setRanges] = useState(() => savedRanges(prefs))
   useEffect(() => {
     setRanges(savedRanges(prefs))
@@ -80,13 +79,13 @@ export function useProjectUsage(accounts: Account[], mock: boolean, reloadKey: n
       const meterId = account.projectMeterId ?? account.week?.key
       if (!meterId) continue
       const resetsAt = account.week?.resetsAt ?? 0
-      targets.push({ accountKey: account.key, meterId, resetsAt, resetMinute: Math.round(resetsAt / 60_000), scope: mock ? scopedWeekMeters(account)[0]?.meter.scope : undefined })
+      targets.push({ accountKey: account.key, meterId, resetsAt, resetMinute: Math.round(resetsAt / 60_000) })
     }
     return JSON.stringify(targets)
-  }, [accounts, mock])
-  const epoch = JSON.stringify([source.cacheKey, authKey, mock])
+  }, [accounts])
+  const epoch = JSON.stringify([source.cacheKey, authKey])
   const [loads, setLoads] = useState<{ epoch: string; byAccount: Record<string, SetLoad> }>({ epoch, byAccount: {} })
-  const cached = useMemo(() => (mock ? {} : readProjectCache(authKey)), [authKey, mock])
+  const cached = useMemo(() => readProjectCache(authKey), [authKey])
   useEffect(() => { if (authKey === 'anon') clearProjectCache() }, [authKey])
   const lastReload = useRef(reloadKey)
   const readOne = useRef<(accountKey: string) => void>(() => {})
@@ -110,12 +109,7 @@ export function useProjectUsage(accounts: Account[], mock: boolean, reloadKey: n
     }
     const doneKey = (target: Target) => `${target.meterId}|${target.resetMinute}`
     const read = async (target: Target) => {
-      const { accountKey, meterId, resetsAt, scope } = target
-      if (mock) {
-        done.current.byMeter.set(doneKey(target), Date.now())
-        update(accountKey, { status: 'ok', data: mockProjectUsageSet(resetsAt, Date.now(), scope), at: Date.now() })
-        return
-      }
+      const { accountKey, meterId } = target
       if (!fetchProjects || inflight.has(accountKey)) return
       const controller = new AbortController()
       inflight.set(accountKey, controller)
@@ -182,7 +176,7 @@ export function useProjectUsage(accounts: Account[], mock: boolean, reloadKey: n
       for (const controller of inflight.values()) controller.abort()
       inflight.clear()
     }
-  }, [supported, mock, fetchProjects, targetsKey, epoch, reloadKey, authKey])
+  }, [supported, fetchProjects, targetsKey, epoch, reloadKey, authKey])
 
   return useMemo(() => {
     const targets: Target[] = JSON.parse(targetsKey)

@@ -266,9 +266,9 @@ test('the Agents page’s choices are sealed with the key, for this dashboard on
   const store = createOwnerStore({ name, vault, storage, events: { addEventListener: (_type, listener) => { storageEvent = listener } } })
   await store.ready()
 
-  // Locked (?mock=1): kept for this tab only.
-  store.prefs.set(`${TRACKING}.mock`, '{"x":true}')
-  assert.equal(store.prefs.get(`${TRACKING}.mock`), '{"x":true}')
+  // Locked: kept for this tab only.
+  store.prefs.set(`${TRACKING}.tab`, '{"x":true}')
+  assert.equal(store.prefs.get(`${TRACKING}.tab`), '{"x":true}')
   assert.equal(storage.map.size, 0)
 
   await store.unlock(Uint8Array.from(keyBytes))

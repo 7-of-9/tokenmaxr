@@ -57,6 +57,15 @@ export interface UsageSource {
 /** The owner's public tokenmaxr dashboard on GitHub Pages: the same usage, published by the same collectors. */
 const D0M1_PUBLIC_DASHBOARD = 'https://7-of-9.github.io/tokens/'
 
+/** ": <the reason the API gave>" for a failed answer whose JSON body has an `error` string, else nothing. */
+async function reason(response: Response): Promise<string> {
+  try {
+    const body = await response.json() as { error?: unknown }
+    const text = typeof body?.error === 'string' ? body.error.trim().slice(0, 240) : ''
+    return text ? `: ${text.replace(/\.$/, '')}` : ''
+  } catch { return '' }
+}
+
 /** d0m1.com's agents API. Requests stay relative: in development Vite proxies /api to `origin`. */
 export function apiSource(origin: string): UsageSource {
   const host = new URL(origin).hostname
@@ -79,7 +88,7 @@ export function apiSource(origin: string): UsageSource {
         headers: { Accept: 'application/json' },
       })
       if (!response.ok) throw new Error([502, 503, 504].includes(response.status)
-        ? 'The usage API is temporarily unavailable. Retrying shortly.' : `The usage API answered ${response.status}.`)
+        ? `The usage API is temporarily unavailable${await reason(response)}. Retrying shortly.` : `The usage API answered ${response.status}${await reason(response)}.`)
       const type = response.headers.get('content-type') ?? ''
       if (!type.includes('json')) throw new Error('The usage API is not reachable from here.')
       return readUsageResponse(response, progress)
@@ -97,13 +106,13 @@ export function apiSource(origin: string): UsageSource {
     async fetchLimits(signal) {
       const response = await fetch('/api/limits', { headers: { Accept: 'application/json' }, signal })
       if (response.status === 401 || response.status === 403) throw new LimitsDenied(response.status)
-      if (!response.ok) throw new Error(`The limits API answered ${response.status}.`)
+      if (!response.ok) throw new Error(`The limits API answered ${response.status}${await reason(response)}.`)
       const body = (await response.json()) as { items?: LimitRow[] }
       return Array.isArray(body.items) ? body.items : []
     },
     async loadTracking() {
       const response = await fetch('/api/tracking', { cache: 'no-store', headers: { Accept: 'application/json' } })
-      if (!response.ok) throw new Error(`The tracking API answered ${response.status}.`)
+      if (!response.ok) throw new Error(`The tracking API answered ${response.status}${await reason(response)}.`)
       return parseTracking(JSON.stringify(((await response.json()) as { choices?: unknown }).choices ?? {}))
     },
     async saveTracking(choices) {
@@ -117,7 +126,7 @@ export function apiSource(origin: string): UsageSource {
     },
     async fetchActivity(signal) {
       const response = await fetch('/api/limits/activity', { headers: { Accept: 'application/json' }, cache: 'no-store', signal })
-      if (!response.ok) throw new Error(`The activity API answered ${response.status}.`)
+      if (!response.ok) throw new Error(`The activity API answered ${response.status}${await reason(response)}.`)
       const body = (await response.json()) as { accounts?: AccountActivity[] }
       return Array.isArray(body.accounts) ? body.accounts : []
     },

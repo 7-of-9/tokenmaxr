@@ -53,8 +53,8 @@ const UNAVAILABLE = {
 } as const
 
 /** One account's panel, from the page's preloaded store. */
-export default function AccountProjects({ accountKey, resetsAt, mock, usage }: ProjectExpansionProps & { accountKey: string; resetsAt?: number | null }) {
-  if (!mock && !usage.supported) return <p className="limits-projects__note">Not available from this data source.</p>
+export default function AccountProjects({ accountKey, resetsAt, usage }: ProjectExpansionProps & { accountKey: string; resetsAt?: number | null }) {
+  if (!usage.supported) return <p className="limits-projects__note">Not available from this data source.</p>
   const load = usage.get(accountKey)
   const data = load?.status === 'ok' && load.data.available ? load.data : null
   const hasRows = !!data && data.projects.length > 0

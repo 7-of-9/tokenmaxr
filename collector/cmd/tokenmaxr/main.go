@@ -96,10 +96,11 @@ commands:
   uninstall [--purge] quit the app, remove autostart and the PATH entry
                       (--purge: all local data)
   version             print the version
-  walkie board|follow|send
+  walkie board|follow|send|tabs
                       answer a walkie hub (a phone console for your Claude
                       Code sessions): what an SSH key limited to this command
-                      may ask for, and nothing more
+                      may ask for, and nothing more (tabs: this desktop's
+                      terminal tabs, read here)
 
 --home DIR (or $TOKENMAXR_HOME) overrides the state directory.
 `

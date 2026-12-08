@@ -147,7 +147,7 @@ export interface PromptItem {
   model: string
   /** The account label; empty unless the attribution quality is recorded, session, timeline or bounded. */
   acctLabel: string
-  /** How the collector attributed the account (SPEC "Accounts"); absent on old mock data. */
+  /** How the collector attributed the account (SPEC "Accounts"). */
   acctQ?: AcctQ
   /** For an unattributed prompt: the label of the inferred candidate account, when one is known. */
   acctProbable?: string
@@ -226,3 +226,17 @@ export interface ClientPrincipal {
   userDetails: string
   userRoles: string[]
 }
+
+/** The prompt archive's filters: exact facet values, and a substring search. */
+export interface PromptFilters {
+  month: string
+  workspace: string
+  provider: string
+  model: string
+  acct: string
+  machine: string
+  q: string
+}
+
+/** List order of the prompts API: oldest first (asc, the default) or newest first (desc). */
+export type PromptOrder = 'asc' | 'desc'

@@ -91,7 +91,7 @@
    gauge, the reset. */
 .limits-line {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 220px 9rem 17.5rem;
+  grid-template-columns: minmax(0, 1fr) 340px 9rem 17.5rem;
   align-items: center;
   gap: 8px 20px;
   padding: 11px 18px;
@@ -100,7 +100,7 @@
 
 /* A row with a projects toggle starts with it; the panel below it is indented
    under the same square with a rail from it. */
-.limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr) 220px 9rem 17.5rem; cursor: pointer; }
+.limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr) 340px 9rem 17.5rem; cursor: pointer; }
 
 /* The limited slot sits between the gauge and the reset; empty when the account is not limited. */
 .limits-limited { color: var(--lim-stop); font-size: 12px; white-space: nowrap; }
@@ -162,7 +162,7 @@
    (toggle, who, gauge, slot, reset), so names start under the tick box, shares under the gauge and tokens under
    the reset time, the same for every account. */
 .limits-projects {
-  --proj-cols: 26px minmax(0, 1fr) 220px 9rem 17.5rem;
+  --proj-cols: 26px minmax(0, 1fr) 340px 9rem 17.5rem;
   --proj-gap: 20px;
   --proj-indent: 46px;
   --proj-tokens-col: 5;
@@ -190,7 +190,10 @@
   grid-column: 3;
 
   /* The battery's slot is kept for every account, so the bars are one length down the page. */
-  grid-template-columns: 4ch minmax(0, 1fr) 44px;
+  grid-template-columns: 4ch minmax(0, 1fr) 96px;
+
+  /* past the gauge's reset slot, so the shares start under its % (the 96px is its battery and Fable reset) */
+  padding-left: calc(2.8rem + 6px);
   align-items: center;
   gap: 10px;
   font-family: var(--gh-mono);
@@ -478,61 +481,7 @@ a.limits-resets:focus-visible { outline: 2px solid var(--resets); outline-offset
 .limits-resets-none { flex: none; color: var(--gh-muted); font-size: 12px; line-height: 25px; white-space: nowrap; cursor: help; }
 
 /* Other's lines end in their reason, which takes the push to the right instead. */
-.limits-unmetered__line .limits-resets-group,
-.limits-unmetered__line .limits-resets-cell { margin-left: 0; }
-
-/* A Claude account's resets (LimitsPage.tsx ClaudeResets): the group in a cell that takes the push to the right and
-   holds, under it, the machines that read claude.ai. */
-.limits-resets-cell {
-  position: relative;
-  display: flex;
-  flex: 0 100000 auto;
-  min-width: min-content;
-  margin-left: auto;
-}
-
-.limits-resets-cell > .limits-resets-group { flex: 1 1 auto; margin-left: 0; }
-.limits-line__who > .limits-resets-cell { flex-shrink: 100000; }
-
-/* The app's two icons: a purple one and the Fable resets, a green one and the rest; a count of 0 dim. */
-.limits-resets.is-pair {
-  --resets: var(--gh-muted);
-
-  gap: 9px;
-  border-color: var(--gh-border);
-  background: transparent;
-}
-
-.agents-page a.limits-resets.is-pair:hover { background: rgba(255, 255, 255, 0.06); }
-.limits-resets.is-pair.is-soon { border-color: color-mix(in srgb, var(--lim-warn) 70%, transparent); }
-.limits-resets__fable,
-.limits-resets__week { display: inline-flex; align-items: center; gap: 4px; }
-.limits-resets__fable { color: #b48cff; }
-.limits-resets__week { color: var(--lim-go); }
-.limits-resets__fable.is-zero,
-.limits-resets__week.is-zero { color: var(--gh-muted); opacity: 0.7; }
-
-/* A cell with the machine its figure comes from in small type under it (owner direction 2026-12-07: "The machine
-   name just underneath them in small type"), hung below so the line keeps its height and the row grows instead. */
-.limits-cell { position: relative; display: inline-flex; flex: none; }
-
-.limits-on {
-  position: absolute;
-  top: calc(100% + 2px);
-  right: 0;
-  overflow: hidden;
-  max-width: 16ch;
-  color: var(--gh-muted);
-  font-size: 10.5px;
-  line-height: 12px;
-  letter-spacing: 0.02em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.limits-line:has(.limits-on),
-.limits-unmetered__line:has(.limits-on) { padding-bottom: 22px; }
+.limits-unmetered__line .limits-resets-group { margin-left: 0; }
 
 /* The plan's API credit: a small "API" label, then what is left. */
 .limits-credit {
@@ -718,7 +667,7 @@ a.limits-resets:focus-visible { outline: 2px solid var(--resets); outline-offset
   }
 
   .limits-projects__name { grid-column: 1; }
-  .limits-projects__gauge { grid-column: 2; grid-template-columns: 3.2rem; gap: 10px; font-size: 13px; }
+  .limits-projects__gauge { grid-column: 2; grid-template-columns: 3.2rem; gap: 10px; padding-left: 0; font-size: 13px; }
   .limits-projects__table .limits-projects__row { margin-inline: 0; padding-inline: 0; }
   .limits-projects__row.has-scope .limits-projects__gauge { grid-template-columns: 3.2rem 2.8rem; }
   .limits-projects__scope { grid-column: 2; padding-right: 0; }
@@ -792,3 +741,46 @@ a.limits-resets:focus-visible { outline: 2px solid var(--resets); outline-offset
 .limits-battery.is-empty { border-color: rgba(248, 81, 73, 0.6); }
 .limits-battery.is-empty::after { background: rgba(248, 81, 73, 0.6); }
 .limits-battery--none { visibility: hidden; }
+
+/* Held resets as icons by the gauge (owner direction 7-Dec-2026; LimitsPage.tsx ResetIcon): Weekly in the slot left of
+   the week's %, Fable in purple right of the Fable battery, each a reset icon with a small count. The Weekly slot and
+   the battery's trail keep their widths when empty, so every gauge in the box keeps the same length. */
+.limits-bar.has-leading { grid-template-columns: calc(2.8rem + 4ch + 6px) minmax(0, 1fr); }
+.limits-bar.has-leading.has-trailing { grid-template-columns: calc(2.8rem + 4ch + 6px) minmax(0, 1fr) auto; }
+/* the % starts at one place on every row, padded on its right to the width of "100" ("74% ", "0%  "), so the
+   Weekly icons all line up just left of it (owner direction 7-Dec-2026) */
+.limits-bar__lead { display: grid; grid-template-columns: 2.8rem 4ch; align-items: center; gap: 6px; }
+.limits-bar__lead > .limits-reset-icon { justify-self: end; }
+.limits-bar__lead > .limits-bar__pct { grid-column: 2; text-align: left; }
+.limits-bar__trail { display: inline-flex; align-items: center; gap: 8px; width: 96px; }
+
+.limits-reset-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--lim-go);
+  font-family: var(--gh-mono);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.limits-reset-icon svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.limits-reset-icon__n { position: relative; top: 5px; }
+.limits-reset-icon--weekly { flex-direction: row-reverse; } /* count on its left, mirroring the Fable icon right of the battery */
+.limits-reset-icon--fable { color: #b48cff; }
+/* always green (Weekly) or purple (Fable), never amber for a reset soon to lapse: its use-by date is in the tooltip */
+.agents-page a.limits-reset-icon { color: var(--lim-go); text-decoration: none; }
+.agents-page a.limits-reset-icon--fable { color: #b48cff; }
+.agents-page a.limits-reset-icon:hover { filter: brightness(1.3); text-decoration: none; }
+.limits-reset-icon--none { display: none; }

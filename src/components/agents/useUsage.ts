@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import type { UsageResponse } from './types'
-import { buildMockUsage } from './mock'
 import { useUsageSource } from './source'
 import type { UsageTransfer } from './usageResponse'
 import { readUsageCache, writeUsageCache } from './usageCache'
@@ -19,29 +18,23 @@ export interface UsageState {
   loadedAt: number
 }
 
-function initialState(mock: boolean, source: string): UsageState {
+function initialState(source: string): UsageState {
   let cached = null
-  try { if (!mock) cached = readUsageCache(window.sessionStorage, source) } catch { /* Browser storage may be disabled. */ }
+  try { cached = readUsageCache(window.sessionStorage, source) } catch { /* Browser storage may be disabled. */ }
   return { data: cached?.data ?? null, error: null, loading: true, loadedAt: cached?.loadedAt ?? 0, progress: null, failures: 0 }
 }
 
 /** Polls the context's source (every 15 s for the d0m1 API) while visible; returning to the tab refreshes immediately unless a request is running. */
-export function useUsage(mock: boolean, reloadKey: number): UsageState {
+export function useUsage(reloadKey: number): UsageState {
   const usageSource = useUsageSource()
   const source = usageSource.cacheKey
-  const [state, setState] = useState<UsageState>(() => initialState(mock, source))
-  const sourceKey = mock ? 'mock' : source
-  const previousSource = useRef(sourceKey)
+  const [state, setState] = useState<UsageState>(() => initialState(source))
+  const previousSource = useRef(source)
 
   useEffect(() => {
-    if (previousSource.current !== sourceKey) {
-      previousSource.current = sourceKey
-      setState(initialState(mock, source))
-    }
-    if (mock) {
-      const now = new Date()
-      setState({ data: buildMockUsage(now), error: null, loading: false, loadedAt: now.getTime(), progress: null, failures: 0 })
-      return
+    if (previousSource.current !== source) {
+      previousSource.current = source
+      setState(initialState(source))
     }
 
     let cancelled = false
@@ -117,7 +110,7 @@ export function useUsage(mock: boolean, reloadKey: number): UsageState {
       controller?.abort()
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [mock, reloadKey, source, sourceKey, usageSource])
+  }, [reloadKey, source, usageSource])
 
   return state
 }

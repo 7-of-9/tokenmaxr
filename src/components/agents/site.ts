@@ -4,15 +4,14 @@
 // kept in the browser and offers Agents. TokensShell, AgentsPage and LimitsPage read it, so both sites render the
 // same pages from the same code.
 import { createContext, useContext, type ComponentType } from 'react'
-import { useLocation } from 'react-router-dom'
 import AuthControls from './AuthControls'
 import { clearAuth, refreshAuth, useAuth } from './auth'
 
 /**
  * checking: not known yet; visitor: no owner pages (signed out, or locked); owner: the owner pages are open;
- * unavailable: sign-in could not be checked; mock: test data (?mock=1), no sign-in at all.
+ * unavailable: sign-in could not be checked.
  */
-export type OwnerStatus = 'checking' | 'visitor' | 'owner' | 'unavailable' | 'mock'
+export type OwnerStatus = 'checking' | 'visitor' | 'owner' | 'unavailable'
 
 export interface Owner {
   status: OwnerStatus
@@ -103,16 +102,15 @@ export interface TokensSite {
   sheet?: boolean
 }
 
-const OWNER_STATUS = { checking: 'checking', anon: 'visitor', 'no-auth': 'unavailable', mock: 'mock', 'signed-in': 'owner' } as const
+const OWNER_STATUS = { checking: 'checking', anon: 'visitor', 'no-auth': 'unavailable', 'signed-in': 'owner' } as const
 
-/** d0m1.com: Azure Static Web Apps' GitHub sign-in, off for ?mock=1. */
+/** d0m1.com: Azure Static Web Apps' GitHub sign-in. */
 function useD0m1Owner(): Owner {
-  const { search } = useLocation()
-  const auth = useAuth({ enabled: new URLSearchParams(search).get('mock') !== '1' })
+  const auth = useAuth()
   return {
     status: OWNER_STATUS[auth.status],
     key: auth.status === 'signed-in' ? `${auth.principal.identityProvider}:${auth.principal.userId}` : auth.status,
-    controls: auth.status !== 'mock',
+    controls: true,
   }
 }
 

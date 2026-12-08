@@ -21,6 +21,8 @@
     "@anthropic-ai/sdk": "^1.16.0",
     "@azure/data-tables": "^13.3.1",
     "@azure/functions": "^4.7.0",
-    "@azure/storage-blob": "^12.28.0"
+    "@azure/storage-blob": "^12.28.0",
+    "@huggingface/tokenizers": "0.2.0",
+    "onnxruntime-common": "1.31.1"
   }
 }

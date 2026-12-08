@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,13 +25,6 @@ import (
 // account can reach it), to run the relay and to read Ghostty's tab names.
 
 const desktopSocket = "walkie.sock"
-
-type desktopReq struct {
-	Op   string `json:"op"` // send | tabs
-	Name string `json:"name,omitempty"`
-	Mode string `json:"mode,omitempty"`
-	Text string `json:"text,omitempty"`
-}
 
 // ServeDesktop runs in the app until ctx ends.
 func ServeDesktop(ctx context.Context, home string, logf func(string, ...any)) {
@@ -92,31 +86,25 @@ func askDesktop(req desktopReq, out any, timeout time.Duration) bool {
 	return json.NewDecoder(c).Decode(out) == nil
 }
 
-// Tab is a terminal tab: the name it shows (the owner's, if he named it), its
-// terminal's own title (what Claude Code set) and its folder.
-type Tab struct {
-	Name  string `json:"name"`
-	Title string `json:"title"`
-	Dir   string `json:"dir"`
-}
-
 var tabCache struct {
 	sync.Mutex
 	at   time.Time
 	tabs []Tab
 }
 
-// Ghostty's scripting dictionary: windows > tabs (name) > focused terminal
-// (name, working directory). Not asked while Ghostty isn't running (a "tell"
-// would start it). Fields are split by the unit separator, rows by line feeds.
+// Ghostty's scripting dictionary: windows (id) > tabs (index, selected, name)
+// > focused terminal (name, working directory). Not asked while Ghostty isn't
+// running (a "tell" would start it). Fields are split by the unit separator,
+// rows by line feeds.
 const ghosttyScript = `if application "Ghostty" is not running then return ""
 set out to ""
 set sep to (character id 31)
 tell application "Ghostty"
 	repeat with w in windows
+		set wid to id of w
 		repeat with t in tabs of w
 			set term to focused terminal of t
-			set out to out & (name of t) & sep & (name of term) & sep & (working directory of term) & linefeed
+			set out to out & wid & sep & (index of t) & sep & (selected of t) & sep & (name of t) & sep & (name of term) & sep & (working directory of term) & linefeed
 		end repeat
 	end repeat
 end tell
@@ -135,11 +123,15 @@ func ghosttyTabs(ctx context.Context) []Tab {
 	if err == nil {
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			f := strings.Split(line, "\x1f")
-			if len(f) == 3 {
-				tabs = append(tabs, Tab{Name: f[0], Title: f[1], Dir: f[2]})
+			if len(f) == 6 {
+				n, _ := strconv.Atoi(f[1])
+				tabs = append(tabs, Tab{Term: "ghostty", Window: f[0], Index: n, Selected: f[2] == "true", Name: f[3], Title: f[4], Dir: f[5]})
 			}
 		}
 	}
 	tabCache.at, tabCache.tabs = time.Now(), tabs
 	return tabs
 }
+
+// localTabs reads Ghostty's tabs in this process (the app's read, for a check).
+func localTabs(ctx context.Context) ([]Tab, error) { return ghosttyTabs(ctx), nil }

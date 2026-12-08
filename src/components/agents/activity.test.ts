@@ -1,8 +1,7 @@
 // Assertions for activity.ts. Run: node --experimental-strip-types src/components/agents/activity.test.ts
 import assert from 'node:assert/strict'
 import { buildActivity, formatDayLong, ordinal } from './activity.ts'
-import { buildMockUsage } from './mock.ts'
-import { DEFAULT_VIEW, normaliseDays, type NormDay } from './usage.ts'
+import { DEFAULT_VIEW, type NormDay } from './usage.ts'
 import type { ModelBucket, ProviderDay } from './types'
 
 const bucket = (tokens: number): ModelBucket => ({ in: tokens, cacheW: 0, cacheW1h: 0, cacheR: 0, out: 0, reasoning: 0, calls: 1 })
@@ -111,7 +110,7 @@ assert.equal(buildActivity([estimatedOnly], DEFAULT_VIEW, [], '2026-01-01', '202
 assert.equal(buildActivity([estimatedOnly], { ...DEFAULT_VIEW, exactOnly: true }, [], '2026-01-01', '2026-12-31').length, 1)
 assert.equal(buildActivity([estimatedOnly], { ...DEFAULT_VIEW, exactOnly: true }, [], '2026-01-01', '2026-12-31')[0].total, 0)
 
-// The mock exercises every feed item: several models a month, several machines, and new models mid-year.
+// Prompt counts by model.
 const withPromptModels = day('2026-03-03', { opus: 120 }, { m1: 120 })
 withPromptModels.providers.anthropic!.prompts = 7
 withPromptModels.providers.anthropic!.promptsByModel = { opus: 3, 'prompt-only': 4 }
@@ -124,15 +123,21 @@ const zeroTokens = day('2026-03-10', {}, {})
 assert.equal(buildActivity([zeroTokens], DEFAULT_VIEW, machines, '2026-03-01', '2026-03-31')[0].prompts, 1,
   'a prompt-only month remains visible even if its session says usage was available')
 
-// The mock exercises every feed item: several models a month, several machines, and new models mid-year.
-const mock = normaliseDays(buildMockUsage(new Date(2026, 8, 30, 12)))
-const mockFeed = buildActivity(mock, DEFAULT_VIEW, [], '2025-01-01', '2026-09-30')
-assert.ok(mockFeed.every((m) => m.month >= '2025-10'))
-assert.ok(mockFeed.some((m) => m.models.length >= 6), 'a month with six or more models')
-assert.ok(mockFeed.some((m) => m.machines.length >= 2), 'a month on two or more machines')
-assert.ok(mockFeed.some((m) => m.month >= '2026-06' && m.started.length > 0), 'a model started mid-year')
-assert.ok(mockFeed.some((m) => m.promptsNoUsage > 0), 'prompts whose tokens were not recorded')
-assert.equal(mockFeed[mockFeed.length - 1].firstRecorded?.slice(0, 7), '2025-10')
+// A longer history exercises every feed item: several models a month, several machines, and new models mid-year.
+const history = [
+  day('2025-10-20', { 'claude-opus-4': 900 }, { m1: 900 }),
+  day('2025-11-12', { 'claude-opus-4': 400, 'claude-sonnet-4': 300 }, { m1: 700 }),
+  day('2026-03-09', { 'claude-opus-4': 50, 'claude-sonnet-4': 40, 'claude-haiku-4': 30, 'claude-opus-5': 20, 'claude-sonnet-5': 10, 'claude-haiku-5': 5 }, { m1: 100, m2: 55 }),
+  day('2026-06-15', { 'claude-opus-5': 600, 'claude-fable-5': 200 }, { m2: 800 }, 9),
+  day('2026-09-28', { 'claude-fable-5': 700 }, { m1: 350, m2: 350 }),
+]
+const longFeed = buildActivity(history, DEFAULT_VIEW, [], '2025-01-01', '2026-09-30')
+assert.ok(longFeed.every((m) => m.month >= '2025-10'))
+assert.ok(longFeed.some((m) => m.models.length >= 6), 'a month with six or more models')
+assert.ok(longFeed.some((m) => m.machines.length >= 2), 'a month on two or more machines')
+assert.ok(longFeed.some((m) => m.month >= '2026-06' && m.started.length > 0), 'a model started mid-year')
+assert.ok(longFeed.some((m) => m.promptsNoUsage > 0), 'prompts whose tokens were not recorded')
+assert.equal(longFeed[longFeed.length - 1].firstRecorded?.slice(0, 7), '2025-10')
 
 // GitHub's phrasing.
 assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 28, 31, 111].map(ordinal), ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '28th', '31st', '111th'])

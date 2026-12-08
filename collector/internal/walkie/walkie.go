@@ -94,6 +94,7 @@ type entry struct {
 	Size      int64  `json:"size,omitempty"`
 	MtimeMs   int64  `json:"mtimeMs,omitempty"`
 	Tail      string `json:"tail,omitempty"`
+	Stopped   bool   `json:"stopped,omitempty"` // suspended (Ctrl+Z): not what its tab shows
 }
 
 // Main answers one request and returns the exit code.
@@ -121,8 +122,16 @@ func Main(ctx context.Context, args []string, getenv func(string) string, stdin 
 		return follow(ctx, dir, arg(1), arg(2), w)
 	case "send":
 		return send(ctx, dir, getenv, arg(1), arg(2), stdin, w)
+	case "tabs": // what this desktop's terminal shows, read here (a check, run in the desktop session)
+		tabs, err := localTabs(ctx)
+		msg := map[string]any{"t": "tabs", "tabs": tabs}
+		if err != nil {
+			msg["error"] = err.Error()
+		}
+		w.say(msg)
+		return 0
 	}
-	w.say(map[string]string{"t": "error", "text": "walkie: board, follow or send only"})
+	w.say(map[string]string{"t": "error", "text": "walkie: board, follow, send or tabs only"})
 	return 2
 }
 
@@ -203,12 +212,18 @@ func board(ctx context.Context, dir string, w *writer) int {
 	paths := map[string]string{}
 	for {
 		list := []entry{}
-		for _, r := range live(dir) {
+		rs := live(dir)
+		pids := make([]int, 0, len(rs))
+		for _, r := range rs {
+			pids = append(pids, r.Pid)
+		}
+		held := stopped(pids)
+		for _, r := range rs {
 			if paths[r.SessionID] == "" {
 				paths[r.SessionID] = transcript(dir, r)
 			}
 			e := entry{Pid: r.Pid, Name: r.Name, Status: r.Status, Kind: r.Kind, Cwd: r.Cwd, SessionID: r.SessionID,
-				Version: r.Version, StartedAt: r.StartedAt, StatusAt: r.StatusAt}
+				Version: r.Version, StartedAt: r.StartedAt, StatusAt: r.StatusAt, Stopped: held[r.Pid]}
 			if t := paths[r.SessionID]; t != "" {
 				if st, err := os.Stat(t); err == nil {
 					e.Size, e.MtimeMs = st.Size(), st.ModTime().UnixMilli()
@@ -228,7 +243,7 @@ func board(ctx context.Context, dir string, w *writer) int {
 			Tabs []Tab `json:"tabs"`
 		}
 		if askDesktop(desktopReq{Op: "tabs"}, &tr, 6*time.Second) && len(tr.Tabs) > 0 {
-			msg["tabs"] = tr.Tabs // the hub matches them to sessions by folder and title
+			msg["tabs"] = tr.Tabs // the hub matches them to sessions: by pid where known, else by folder and title
 		}
 		if !w.say(msg) {
 			return 0

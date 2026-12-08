@@ -597,20 +597,11 @@ html.pages-github .App {
   color: color-mix(in srgb, var(--reset-color) var(--pg-meter-ink), #000000);
 }
 
-/* Notices: Primer's attention flash; the ?mock=1 banner too. */
+/* Notices: Primer's attention flash. */
 .pages-github .agents-notice {
   border-color: var(--pg-attention-border);
   border-radius: 6px;
   background: var(--pg-attention-bg);
-}
-
-.pages-github .agents-testdata {
-  border-color: var(--pg-attention-border);
-  border-radius: 6px;
-  background: var(--pg-attention-bg);
-  color: var(--pg-attention-fg);
-  font-family: var(--pg-font);
-  letter-spacing: normal;
 }
 
 /* Tooltips: GitHub's (#25292e on light pages, #3d444d on dark). */

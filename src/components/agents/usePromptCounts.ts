@@ -12,20 +12,16 @@ export interface PromptCountsState {
 }
 
 /** Public, optional enrichment: a failure never blocks or clears token usage. */
-export function usePromptCounts(mock: boolean, reloadKey: number): PromptCountsState {
+export function usePromptCounts(reloadKey: number): PromptCountsState {
   const countsSource = useUsageSource()
-  const source = mock ? 'mock' : countsSource.cacheKey
+  const source = countsSource.cacheKey
   const previousSource = useRef(source)
-  const [state, setState] = useState<PromptCountsState>({ data: null, error: null, loading: !mock })
+  const [state, setState] = useState<PromptCountsState>({ data: null, error: null, loading: true })
 
   useEffect(() => {
     if (previousSource.current !== source) {
       previousSource.current = source
-      setState({ data: null, error: null, loading: !mock })
-    }
-    if (mock) {
-      setState({ data: null, error: null, loading: false })
-      return
+      setState({ data: null, error: null, loading: true })
     }
     let cancelled = false
     let timer: number | undefined
@@ -85,8 +81,8 @@ export function usePromptCounts(mock: boolean, reloadKey: number): PromptCountsS
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
     }
-  }, [mock, reloadKey, source, countsSource])
+  }, [reloadKey, source, countsSource])
 
   // Do not let the previous API's enrichment appear for a newly selected source.
-  return previousSource.current === source ? state : { data: null, error: null, loading: !mock }
+  return previousSource.current === source ? state : { data: null, error: null, loading: true }
 }

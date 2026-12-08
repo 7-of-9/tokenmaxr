@@ -1,11 +1,10 @@
 import type { ClientPrincipal } from './types'
 
 export type AuthState =
-  | { status: 'checking' | 'anon' | 'no-auth' | 'mock' }
+  | { status: 'checking' | 'anon' | 'no-auth' }
   | { status: 'signed-in'; principal: ClientPrincipal }
 
 export const AUTH_CHECKING: AuthState = { status: 'checking' }
-export const AUTH_MOCK: AuthState = { status: 'mock' }
 const REFRESH_MS = 60_000
 
 /** One principal cache for all token pages. A protected API's 401 outranks an older auth request. */

@@ -857,20 +857,4 @@
   }
 }
 
-/* ?mock=1: make it unmistakable that nothing on the page is real */
-.agents-testdata {
-  margin: 0.5rem 0 0;
-  padding: 0.65rem 1rem;
-  border: 1px solid rgba(255, 176, 0, 0.7);
-  border-radius: 8px;
-  background: rgba(255, 176, 0, 0.14);
-  color: #ffd166;
-  font-family: var(--ag-num, monospace);
-  font-size: 0.8rem;
-  font-weight: 600;
-  line-height: 1.4;
-  letter-spacing: 0.04em;
-  text-align: center;
-  text-transform: uppercase;
-}
 

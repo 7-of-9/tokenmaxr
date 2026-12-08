@@ -214,20 +214,9 @@ export function activityReading(a: AccountActivity | undefined, now: number): { 
   return { level, load: Math.min(5, s + nudge), tip: `${s} session${s === 1 ? '' : 's'} active · ${rate}${level === 'redline' ? ' · redline' : ''}` }
 }
 
-/** The key an activity gear reads its activity by ('' when the account is unknown). Test data keys by account. */
-export function activityKey(account: Account, mock = false): string {
-  const acct = account.acct || (mock ? account.key : '')
-  return acct ? `${account.provider}|${acct}` : ''
-}
-
-/** Test data for ?mock=1: the mock accounts spread across every level. */
-export function mockActivity(accounts: Account[], now: number): Map<string, AccountActivity> {
-  const patterns: [number, number, number][] = [[0, 0, 3 * 3_600_000], [3, 61_000, 0], [1, 18_000, 0], [5, 140_000, 0], [0, 0, 12 * 60_000], [2, 9_000, 0]]
-  return new Map(accounts.map((account, i) => {
-    const [sessions, tokensPerMin, ago] = patterns[i % patterns.length]
-    const key = activityKey(account, true)
-    return [key, { provider: account.provider, acct: key.slice(account.provider.length + 1), sessions, tokensPerMin, lastActiveAt: new Date(now - ago - 30_000).toISOString() }]
-  }))
+/** The key an activity gear reads its activity by ('' when the account is unknown). */
+export function activityKey(account: Account): string {
+  return account.acct ? `${account.provider}|${account.acct}` : ''
 }
 
 function time(iso?: string | null): number | null {
@@ -895,67 +884,4 @@ export function clock(ms: number, now: number): string {
   if (new Date(now).toDateString() === at.toDateString()) return hm
   if (ms > now && ms - now < 6 * 86_400_000) return `${new Intl.DateTimeFormat('en-GB', { weekday: 'short' }).format(at)} ${hm}`
   return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' }).format(at)
-}
-
-/**
- * Synthetic accounts for ?mock=1, relative to now: one blocked on its session, one on its week, one ready, one stale,
- * and one email that is both a Team seat and a personal Max plan (with a row from before organisations were reported).
- */
-export function mockLimits(now: number): LimitRow[] {
-  const at = (ms: number) => new Date(now + ms).toISOString()
-  const MIN = 60_000
-  const H = 60 * MIN
-  const D = 24 * H
-  const row = (r: Partial<LimitRow> & Pick<LimitRow, 'id' | 'provider' | 'source' | 'window'>): LimitRow => ({
-    acct: '',
-    acctQ: 'unknown',
-    observedAt: at(-4 * MIN),
-    status: 'ok',
-    ...r,
-  })
-  return [
-    row({ id: 'm1', provider: 'anthropic', source: 'claude-code', window: 'session', label: 'owner@example.com', plan: 'Max (20x)', usedPercent: 100, status: 'full', resetsAt: at(2 * H + 14 * MIN) }),
-    row({ id: 'm2', provider: 'anthropic', source: 'claude-code', window: 'week', label: 'owner@example.com', plan: 'Max (20x)', usedPercent: 64, resetsAt: at(3 * D + 5 * H) }),
-    row({ id: 'm3', provider: 'anthropic', source: 'claude-code', window: 'week', scope: 'Fable', label: 'owner@example.com', plan: 'Max (20x)', usedPercent: 81, resetsAt: at(3 * D + 5 * H) }),
-    row({ id: 'm4', provider: 'anthropic', source: 'claude-code', window: 'session', label: 'work@example.org', name: 'Example Org', usedPercent: 22, resetsAt: at(3 * H) }),
-    row({ id: 'm5', provider: 'anthropic', source: 'claude-code', window: 'week', label: 'work@example.org', name: 'Example Org', usedPercent: 100, status: 'full', resetsAt: at(1 * D + 9 * H) }),
-    row({ id: 'm6', provider: 'anthropic', source: 'claude-code', window: 'extra', label: 'work@example.org', status: 'disabled', detail: 'out of credits' }),
-    // Used up when read three days ago; its reset passed an hour ago, so it is full again.
-    row({ id: 'm18', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000f1', label: 'spare@example.com', plan: 'Max (20x)', usedPercent: 100, status: 'full', resetsAt: at(-1 * H), observedAt: at(-3 * D) }),
-    // Held resets and the plan's API credit: not meters, shown as tags beside the plan.
-    row({ id: 'm19', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'Fable', label: 'owner@example.com', plan: 'Max (20x)', count: 2, resetsAt: at(96 * D), status: undefined }),
-    row({ id: 'm23', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'Weekly', label: 'owner@example.com', plan: 'Max (20x)', count: 1, resetsAt: at(8 * D), status: undefined }),
-    row({ id: 'm24', provider: 'anthropic', source: 'claude-code', window: 'resets', acct: 'a_00000000000000f1', label: 'spare@example.com', plan: 'Max (20x)', count: 1, status: 'some' }),
-    // Who reads Claude resets from claude.ai: the owner's account on two machines, the work account's sign-in lapsed.
-    row({ id: 'm25', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'Studio PC', label: 'owner@example.com', plan: 'Max (20x)', count: 0, status: 'ok', observedAt: at(-20 * MIN) }),
-    row({ id: 'm26', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', label: 'owner@example.com', plan: 'Max (20x)', count: 0, status: 'ok', observedAt: at(-50 * MIN) }),
-    row({ id: 'm27', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', label: 'work@example.org', name: 'Example Org', count: 0, status: 'signed-out', observedAt: at(-30 * MIN) }),
-    // The plan's API credit: what the Console says is left, beside the month's amount from claude.ai (collector 0.4.49).
-    row({ id: 'm20', provider: 'anthropic', source: 'claude-code', window: 'credit', scope: 'left', detail: 'Studio PC', label: 'owner@example.com', plan: 'Max (20x)', remaining: 8412, total: 20000, currency: 'USD', resetsAt: at(9 * D), status: undefined }),
-    row({ id: 'm32', provider: 'anthropic', source: 'claude-code', window: 'credit', scope: 'monthly', label: 'owner@example.com', plan: 'Max (20x)', remaining: 20000, total: 20000, currency: 'USD', resetsAt: at(9 * D), status: undefined, observedAt: at(-20 * MIN) }),
-    row({ id: 'm21', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'Weekly', label: 'work@example.org', name: 'Example Org', count: 2, resetsAt: at(20 * H), status: undefined }),
-    row({ id: 'm22', provider: 'openai', source: 'codex', window: 'resets', detail: 'Full reset', label: 'owner@example.com', plan: 'Pro', count: 2, resetsAt: at(9 * D + 15 * H), status: undefined }),
-    row({ id: 'm7', provider: 'openai', source: 'codex', window: 'session', label: 'owner@example.com', plan: 'Pro', usedPercent: 9, resetsAt: at(4 * H) }),
-    row({ id: 'm8', provider: 'openai', source: 'codex', window: 'week', label: 'owner@example.com', plan: 'Pro', usedPercent: 37, resetsAt: at(5 * D) }),
-    row({ id: 'm9', provider: 'openai', source: 'codex', window: 'week', label: 'side@example.net', plan: 'Plus', usedPercent: 88, resetsAt: at(-2 * D), observedAt: at(-9 * D) }),
-    row({ id: 'm10', provider: 'xai', source: 'grok-cli', window: 'plan', label: 'owner@example.com', plan: 'SuperGrok Heavy', status: undefined }),
-    row({ id: 'm11', provider: 'cursor', source: 'cursor', window: 'plan', label: 'owner@example.com', status: undefined }),
-    row({ id: 'm12', provider: 'anthropic', source: 'claude-code', window: 'session', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Example Team', plan: 'Team', org: 'a_00000000000000e1', orgKind: 'team', usedPercent: 31, resetsAt: at(3 * H + 40 * MIN) }),
-    row({ id: 'm13', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Example Team', plan: 'Team', org: 'a_00000000000000e1', orgKind: 'team', usedPercent: 58, resetsAt: at(2 * D + 7 * H) }),
-    row({ id: 'm14', provider: 'anthropic', source: 'claude-code', window: 'session', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Sam Example', plan: 'Max (20x)', org: 'a_00000000000000e2', orgKind: 'personal', usedPercent: 12, resetsAt: at(1 * H + 5 * MIN) }),
-    row({ id: 'm15', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Sam Example', plan: 'Max (20x)', org: 'a_00000000000000e2', orgKind: 'personal', usedPercent: 23, resetsAt: at(5 * D + 2 * H) }),
-    row({ id: 'm17', provider: 'anthropic', source: 'claude-code', window: 'plan', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Sam Example', plan: 'Max (20x)', org: 'a_00000000000000e2', orgKind: 'personal', status: undefined }),
-    // Sign-ins under way (collector 0.4.38): a window open for the Team seat, and the personal plan's reading
-    // stopped by claude.ai's browser check.
-    row({ id: 'm28', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'Studio PC', acct: 'a_00000000000000d1', label: 'both@example.dev', org: 'a_00000000000000e1', orgKind: 'team', count: 0, status: 'window-open', observedAt: at(-4 * MIN) }),
-    row({ id: 'm29', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', acct: 'a_00000000000000d1', label: 'both@example.dev', org: 'a_00000000000000e2', orgKind: 'personal', count: 0, status: 'blocked', observedAt: at(-12 * MIN) }),
-    // Read from claude.ai, no unused reset held: the line says "no resets" (owner direction 2026-12-05).
-    row({ id: 'm30', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000c1', label: 'quiet@example.com', plan: 'Max (5x)', usedPercent: 26, status: 'ok', resetsAt: at(10 * H), observedAt: at(-23 * H) }),
-    row({ id: 'm31', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'Studio PC', acct: 'a_00000000000000c1', label: 'quiet@example.com', count: 0, status: 'ok', observedAt: at(-7 * MIN) }),
-    // Its profile is not signed in to the Console: the month's amount, and a link to sign in there.
-    row({ id: 'm33', provider: 'anthropic', source: 'claude-code', window: 'credit', scope: 'monthly', acct: 'a_00000000000000c1', label: 'quiet@example.com', remaining: 20000, total: 20000, currency: 'USD', resetsAt: at(9 * D), status: 'console-signed-out', observedAt: at(-7 * MIN) }),
-    // The Team seat's week written by an older collector before organisations were reported: the Team account
-    // has a newer reading of it, so it is not shown.
-    row({ id: 'm16', provider: 'anthropic', source: 'claude-code', window: 'week', acct: 'a_00000000000000d1', label: 'both@example.dev', name: 'Example Team', plan: 'Team', usedPercent: 97, resetsAt: at(1 * D), observedAt: at(-2 * D) }),
-  ]
 }

@@ -67,12 +67,11 @@ const TokensView = () => {
   const [searchParams, setSearchParams] = useSearchParams()
   const source = useUsageSource()
   const site = useTokensSite()
-  const mock = searchParams.get('mock') === '1'
   const machine = searchParams.get('machine') || 'all'
   const view: View = searchParams.get('view') === 'detail' ? 'detail' : 'overview'
   const [reloadKey, setReloadKey] = useState(0)
-  const { data, error, loading, loadedAt, progress, failures } = useUsage(mock, reloadKey)
-  const { data: promptCounts } = usePromptCounts(mock, reloadKey)
+  const { data, error, loading, loadedAt, progress, failures } = useUsage(reloadKey)
+  const { data: promptCounts } = usePromptCounts(reloadKey)
 
   const requestedPeriod = searchParams.get('period') ?? '30d'
   const period: Period = requestedPeriod === 'recent' || isRollingPeriod(requestedPeriod) || /^\d{4}$/.test(requestedPeriod) ? requestedPeriod as Period : '30d'
@@ -83,10 +82,10 @@ const TokensView = () => {
   // A source that keeps each machine's own records scopes exactly (plus that machine's assigned account history);
   // otherwise split the fleet days.
   const scoped = useMemo(() => {
-    const exact = machine === 'all' || !data || mock ? null : source.scopeMachine?.(data, machine)
+    const exact = machine === 'all' || !data ? null : source.scopeMachine?.(data, machine)
     const cc = countryLookup(data?.machines ?? [])(machine)
     return exact ? { days: addAssignedHistory(normaliseDays(exact), normalised, machine, cc), partial: false } : machineDays(normalised, machine, cc)
-  }, [normalised, machine, data, mock, source])
+  }, [normalised, machine, data, source])
   const options = useMemo(() => view === 'detail' ? { ...filters, exactOnly: false } : DEFAULT_VIEW, [view, filters])
 
   const today = toIsoDate(loadedAt ? new Date(loadedAt) : new Date())
@@ -161,12 +160,6 @@ const TokensView = () => {
 
   return (
     <>
-      {mock && (
-        <div className="agents-testdata" role="status">
-          Test data: every number on this page is synthetic, for previewing the layout. None of it is real usage.
-        </div>
-      )}
-
       {/* Laid out like a GitHub profile over the site background: the graph and its activity feed in the content
           column, the year list beside them. No outer panel: the page scrolls as a whole. */}
       <div className={`${site.sheet ? 'agents-panel ' : ''}agents-sheet`}>
@@ -320,7 +313,7 @@ const TokensView = () => {
       <footer className="agents-foot">
         <CollectorLink href={source.collectorHref}>Counted by tokenmaxr</CollectorLink>
         {source.publicHref && <span> · <a href={source.publicHref} target="_blank" rel="noopener noreferrer">Public page on GitHub</a></span>}
-        <span> · {mock ? 'Mock data (no API)' : source.label}</span>
+        <span> · {source.label}</span>
         {(data?.accountUsagePending ?? 0) > 0 && <span role="status"> · Account history: {plural(data!.accountUsagePending!, 'day')} awaiting reconciliation</span>}
         {(data?.accountUsageConflicts ?? 0) > 0 && <span role="status"> · Some account history excluded: totals conflict with local records</span>}
         {data && error && failures < 3 && <span role="status"> · Refresh delayed; retrying…</span>}

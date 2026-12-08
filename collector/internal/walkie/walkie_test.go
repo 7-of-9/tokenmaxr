@@ -174,3 +174,46 @@ func TestArgsOnlyWithoutSSH(t *testing.T) {
 		t.Fatalf("code %d, %s", code, sb.String())
 	}
 }
+
+// dragon on 8-Dec-2026: one window of seven terminal tabs and Settings, four
+// one-tab windows; three Claude Code sessions, in tabs 1, 2 and 5.
+func TestWTTabsDragon(t *testing.T) {
+	const main, diary = 66572, 66606
+	wins := []uiaWindow{
+		{Hwnd: main, Tabs: []uiaTab{{Name: "Settings"}, {Name: "dm_voice", Selected: true, Icon: true},
+			{Name: "d0m1 => tokens", Icon: true}, {Name: "WG => VCs", Icon: true}, {Name: "d0m1 => x_jobs", Icon: true},
+			{Name: "✳ Gmail connector", Icon: true}, {Name: "Windows PowerShell", Icon: true}, {Name: "Windows PowerShell", Icon: true}}},
+		{Hwnd: diary, Tabs: []uiaTab{{Name: "Diary worker", Selected: true, Icon: true}}},
+	}
+	shells := []conShell{ // as EnumWindows found them (not in order)
+		{34832, main, 134411768564342991, "powershell.exe"}, {35688, main, 134411768563153182, "powershell.exe"},
+		{35312, main, 134411768561886198, "powershell.exe"}, {34972, main, 134411768560617792, "powershell.exe"},
+		{34724, main, 134411768559209345, "powershell.exe"}, {34468, main, 134411768558286763, "powershell.exe"},
+		{33972, main, 134411768555875200, "powershell.exe"}, {32584, diary, 134411768553963763, "cmd.exe"},
+	}
+	parent := map[int]int{35540: 35312, 42616: 34468, 47504: 33972, 37852: 35540, 33972: 30124, 34468: 30124, 35312: 30124}
+	tabs := wtTabs(wins, shells, parent, []int{35540, 42616, 47504, 99999})
+	got := map[string]int{}
+	for _, tb := range tabs {
+		got[tb.Name] = tb.Pid
+		if tb.Name == "Settings" {
+			t.Fatalf("the Settings tab is not a terminal: %+v", tb)
+		}
+	}
+	if got["dm_voice"] != 47504 || got["d0m1 => tokens"] != 42616 || got["✳ Gmail connector"] != 35540 || got["WG => VCs"] != 0 {
+		t.Fatalf("tabs tied wrongly: %v", got)
+	}
+	if tabs[0].Index != 1 || !tabs[0].Selected || tabs[0].Shell != "powershell" || tabs[0].Term != "wt" || tabs[0].Window != "66572" {
+		t.Fatalf("first tab: %+v", tabs[0])
+	}
+	if last := tabs[len(tabs)-1]; last.Name != "Diary worker" || last.Shell != "cmd" || last.Index != 1 {
+		t.Fatalf("the second window's tab: %+v", last)
+	}
+	// a split pane: one shell more than tabs, so no tab claims a process
+	split := wtTabs(wins[:1], append(shells[:7:7], conShell{40000, main, 134411768570000000, "pwsh.exe"}), parent, []int{35540})
+	for _, tb := range split {
+		if tb.Pid != 0 {
+			t.Fatalf("with a split pane no tab can be tied by order: %+v", tb)
+		}
+	}
+}

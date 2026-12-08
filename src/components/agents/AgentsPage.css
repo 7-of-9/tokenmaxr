@@ -11,10 +11,6 @@
   font-size: 14px;
 }
 
-.agents-gh .agents-testdata {
-  font-family: var(--gh-font);
-}
-
 /* The sheet's headings are GitHub's 16 px regular, never the /projects tile heading (agents-base.css). */
 .agents-gh .agents-sheet h2 {
   margin: 0;
@@ -34,10 +30,6 @@
 /* d0m1.com's outer panel (site.sheet): the tiles sit inside it, and the page scrolls as a whole. */
 .agents-page .agents-panel.agents-sheet {
   padding: 24px 24px 28px;
-}
-
-.agents-testdata + .agents-sheet {
-  margin-top: 1.25rem;
 }
 
 /* The content column beside the year list, as on a GitHub profile. The column's width never depends on the
@@ -749,10 +741,6 @@
 }
 
 @media (max-width: 640px) {
-  .agents-testdata + .agents-sheet {
-    margin-top: 1rem;
-  }
-
   .agents-page .agents-panel.agents-sheet {
     padding: 14px 12px 18px;
   }

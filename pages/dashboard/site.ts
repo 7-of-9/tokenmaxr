@@ -7,14 +7,13 @@
 // are kept encrypted with that key (the origin is shared with every Pages site of the user). There is no Prompts
 // archive here: prompt text is never published.
 import { createElement, useSyncExternalStore, type ComponentType } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import type { Owner, TokensSite } from '../../src/components/agents/site.ts'
 import type { HandoffStatus, OwnerStore } from './owner.ts'
 
 // A visitor (or the owner signed out) sees the public pages, and Sign in in the header.
 const SIGNED_OUT: Owner = { status: 'visitor', key: 'locked', controls: true }
 const LOADING: Owner = { status: 'checking', key: 'checking', controls: false }
-const MOCK: Owner = { status: 'mock', key: 'mock', controls: false }
 
 /** The GitHub user a Pages site belongs to (https://<user>.github.io/…), or null on another host. */
 export function githubUser(hostname: string): string | null {
@@ -155,10 +154,8 @@ export function pagesSite(title: string, store: OwnerStore, handoff: HandoffStat
     home: '/',
     ownerPages: [{ label: 'Agents', to: '/agents' }],
     useOwner() {
-      const { search } = useLocation()
       const state = useSyncExternalStore(store.subscribe, store.state)
       const signedOut = useSyncExternalStore(view?.subscribe ?? noSubscribe, view?.signedOut ?? notSignedOut)
-      if (new URLSearchParams(search).get('mock') === '1') return MOCK
       if (state.status === 'loading') return LOADING
       return state.status === 'unlocked' && !signedOut ? { status: 'owner', key: `unlocked:${state.version}`, controls: true } : SIGNED_OUT
     },

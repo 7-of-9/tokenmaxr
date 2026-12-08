@@ -14,3 +14,6 @@ func pidRunning(pid int) bool {
 	var code uint32
 	return windows.GetExitCodeProcess(h, &code) == nil && code == stillActive
 }
+
+// stopped: Windows has no suspended shells' jobs to tell apart.
+func stopped(pids []int) map[int]bool { return map[int]bool{} }
