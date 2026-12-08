@@ -46,10 +46,6 @@ var (
 	Poll     = 500 * time.Millisecond
 )
 
-// TokenFile, in tokenmaxr's folder, may hold a token from "claude setup-token"
-// for the relay, where the machine's login can't be read over SSH (a Mac).
-const TokenFile = "walkie-relay-token"
-
 const (
 	relayName   = "walkie"  // the relay session's name; never listed
 	tailBytes   = 96 << 10  // the end of a transcript board sends
@@ -227,7 +223,14 @@ func board(ctx context.Context, dir string, w *writer) int {
 			}
 			list = append(list, e)
 		}
-		if !w.say(map[string]any{"t": "board", "sessions": list}) {
+		msg := map[string]any{"t": "board", "sessions": list}
+		var tr struct {
+			Tabs []Tab `json:"tabs"`
+		}
+		if askDesktop(desktopReq{Op: "tabs"}, &tr, 6*time.Second) && len(tr.Tabs) > 0 {
+			msg["tabs"] = tr.Tabs // the hub matches them to sessions by folder and title
+		}
+		if !w.say(msg) {
 			return 0
 		}
 		select {
@@ -306,14 +309,14 @@ func send(ctx context.Context, dir string, getenv func(string) string, name64, m
 		w.say(map[string]any{"ok": false, "said": "bad mode"})
 		return 2
 	}
-	var target *registry
+	found := false
 	for _, r := range live(dir) {
 		if r.Name == name {
-			target = &r
+			found = true
 			break
 		}
 	}
-	if target == nil {
+	if !found {
 		w.say(map[string]any{"ok": false, "said": "no such session here"})
 		return 0
 	}
@@ -323,17 +326,43 @@ func send(ctx context.Context, dir string, getenv func(string) string, name64, m
 		w.say(map[string]any{"ok": false, "said": "empty or too long"})
 		return 2
 	}
-	body := marker + text
+	// A Mac's app relays for an SSH login, which can't use the login in the Keychain.
+	var r Result
+	if !askDesktop(desktopReq{Op: "send", Name: name, Mode: mode, Text: text}, &r, 3*time.Minute) {
+		r = Relay(ctx, dir, name, mode, text)
+	}
+	w.say(r)
+	return 0
+}
 
+// Result is what a delivery came to.
+type Result struct {
+	OK        bool   `json:"ok"`
+	Delivered bool   `json:"delivered"`
+	Said      string `json:"said"`
+}
+
+// Relay delivers text to the live session named name through Claude Code's
+// own cross-session messaging: a headless claude, on this account's login,
+// whose only tool is SendMessage, in the target's permission class (mode).
+func Relay(ctx context.Context, dir, name, mode, text string) Result {
+	var target *registry
+	for _, r := range live(dir) {
+		if r.Name == name {
+			target = &r
+			break
+		}
+	}
+	if target == nil || (mode != "bypass" && mode != "default") || text == "" {
+		return Result{Said: "no such session here"}
+	}
+	body := marker + text
 	relay := filepath.Join(os.TempDir(), "tokenmaxr-walkie")
-	tokenFile := ""
 	if home, err := paths.DefaultHome(); err == nil {
 		relay = filepath.Join(home, "walkie-relay")
-		tokenFile = filepath.Join(home, TokenFile)
 	}
 	if err := os.MkdirAll(relay, 0o700); err != nil {
-		w.say(map[string]any{"ok": false, "said": err.Error()})
-		return 1
+		return Result{Said: err.Error()}
 	}
 	flags := []string{"-p", "--name", relayName, "--model", "haiku", "--tools", "SendMessage", "--allowedTools", "SendMessage"}
 	if mode == "bypass" {
@@ -344,21 +373,13 @@ func send(ctx context.Context, dir string, getenv func(string) string, name64, m
 	cmd := exec.CommandContext(cctx, claudePath(), flags...)
 	cmd.Dir = relay
 	cmd.Env = withoutVar(os.Environ(), "ANTHROPIC_API_KEY") // the machine's own Claude login
-	// Over SSH a Mac won't hand Claude Code its login from the Keychain; a token
-	// from "claude setup-token" (the same account) saved in TokenFile stands in.
-	if getenv("CLAUDE_CODE_OAUTH_TOKEN") == "" && tokenFile != "" {
-		if b, err := os.ReadFile(tokenFile); err == nil && strings.TrimSpace(string(b)) != "" {
-			cmd.Env = append(cmd.Env, "CLAUDE_CODE_OAUTH_TOKEN="+strings.TrimSpace(string(b)))
-		}
-	}
 	cmd.Stdin = strings.NewReader(fmt.Sprintf(relayPrompt, name, body))
 	out, _ := cmd.CombinedOutput()
 	said := strings.TrimSpace(string(out))
 	ok := regexp.MustCompile(`(?i)\bsent\b`).MatchString(said)
-	if !ok && strings.Contains(said, "Not logged in") && tokenFile != "" {
-		said = "claude is not logged in over SSH here (a Mac keeps the login in the Keychain): run `claude setup-token` and save the token in " + tokenFile
+	if !ok && strings.Contains(said, "Not logged in") && runtime.GOOS == "darwin" {
+		said = "claude is not logged in over SSH on a Mac (its login is in the Keychain): start the tokenmaxr app, which relays for walkie"
 	}
-
 	delivered := false
 	if t := transcript(dir, *target); ok && t != "" {
 		needle := marker + plain.FindString(text)
@@ -379,8 +400,7 @@ func send(ctx context.Context, dir string, getenv func(string) string, name64, m
 	if len(said) > 400 {
 		said = said[:400]
 	}
-	w.say(map[string]any{"ok": ok, "delivered": delivered, "said": said})
-	return 0
+	return Result{OK: ok, Delivered: delivered, Said: said}
 }
 
 func claudePath() string {

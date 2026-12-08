@@ -23,6 +23,7 @@ import (
 	"github.com/7-of-9/tokenmaxr/collector/internal/recent"
 	"github.com/7-of-9/tokenmaxr/collector/internal/store"
 	"github.com/7-of-9/tokenmaxr/collector/internal/tray"
+	"github.com/7-of-9/tokenmaxr/collector/internal/walkie"
 )
 
 // Desktop app timing (docs/agents/SPEC.md "Desktop app (v1.4)"). Pinned,
@@ -222,6 +223,9 @@ func (a *App) Desktop(ctx context.Context, o DesktopOptions) error {
 	go func() { defer wg.Done(); d.watch() }()
 	go d.netWatch(defaultNetWatcher())
 	go d.watchChrome()
+	// A Mac: what walkie's hub asks over SSH that needs the desktop session
+	// (the Keychain's Claude login, Ghostty's tab names); nothing elsewhere.
+	go walkie.ServeDesktop(d.ctx, a.Home, a.Log.Printf)
 	if !o.Watchdog && a.needsFirstRunSettings() {
 		// Publishing nowhere yet: show the GitHub sign-in once.
 		a.markFirstRunSettings()
