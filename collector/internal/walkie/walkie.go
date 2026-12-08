@@ -82,19 +82,22 @@ type registry struct {
 }
 
 type entry struct {
-	Pid       int    `json:"pid"`
-	Name      string `json:"name"`
-	Status    string `json:"status,omitempty"`
-	Kind      string `json:"kind,omitempty"`
-	Cwd       string `json:"cwd,omitempty"`
-	SessionID string `json:"sessionId"`
-	Version   string `json:"version,omitempty"`
-	StartedAt int64  `json:"startedAt,omitempty"`
-	StatusAt  int64  `json:"statusAt,omitempty"`
-	Size      int64  `json:"size,omitempty"`
-	MtimeMs   int64  `json:"mtimeMs,omitempty"`
-	Tail      string `json:"tail,omitempty"`
-	Stopped   bool   `json:"stopped,omitempty"` // suspended (Ctrl+Z): not what its tab shows
+	Pid       int     `json:"pid"`
+	Name      string  `json:"name"`
+	Status    string  `json:"status,omitempty"`
+	Kind      string  `json:"kind,omitempty"`
+	Cwd       string  `json:"cwd,omitempty"`
+	SessionID string  `json:"sessionId"`
+	Version   string  `json:"version,omitempty"`
+	StartedAt int64   `json:"startedAt,omitempty"`
+	StatusAt  int64   `json:"statusAt,omitempty"`
+	Size      int64   `json:"size,omitempty"`
+	MtimeMs   int64   `json:"mtimeMs,omitempty"`
+	Tail      string  `json:"tail,omitempty"`
+	Stopped   bool    `json:"stopped,omitempty"`   // suspended (Ctrl+Z): not what its tab shows
+	Agents    []Agent `json:"agents,omitempty"`    // background agents still running
+	Flows     []Flow  `json:"workflows,omitempty"` // workflows still running
+	Shells    []Shell `json:"shells,omitempty"`    // commands it runs in shells of its own
 }
 
 // Main answers one request and returns the exit code.
@@ -218,12 +221,14 @@ func board(ctx context.Context, dir string, w *writer) int {
 			pids = append(pids, r.Pid)
 		}
 		held := stopped(pids)
+		shells := childShells(pids)
 		for _, r := range rs {
 			if paths[r.SessionID] == "" {
 				paths[r.SessionID] = transcript(dir, r)
 			}
 			e := entry{Pid: r.Pid, Name: r.Name, Status: r.Status, Kind: r.Kind, Cwd: r.Cwd, SessionID: r.SessionID,
-				Version: r.Version, StartedAt: r.StartedAt, StatusAt: r.StatusAt, Stopped: held[r.Pid]}
+				Version: r.Version, StartedAt: r.StartedAt, StatusAt: r.StatusAt, Stopped: held[r.Pid], Shells: shells[r.Pid]}
+			e.Agents, e.Flows = backgroundWork(paths[r.SessionID], r.StartedAt)
 			if t := paths[r.SessionID]; t != "" {
 				if st, err := os.Stat(t); err == nil {
 					e.Size, e.MtimeMs = st.Size(), st.ModTime().UnixMilli()

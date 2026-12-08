@@ -5,6 +5,7 @@ package walkie
 import (
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -37,4 +38,52 @@ func stopped(pids []int) map[int]bool {
 		}
 	}
 	return out
+}
+
+var psLine = regexp.MustCompile(`^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$`)
+
+// childShells lists, for each of pids, the commands it runs in shells of its own: children running Claude Code's
+// shell wrapper (background commands, monitors and the main thread's current command).
+func childShells(pids []int) map[int][]Shell {
+	out := map[int][]Shell{}
+	want := map[int]bool{}
+	for _, p := range pids {
+		want[p] = true
+	}
+	b, err := exec.Command("ps", "-A", "-ww", "-o", "pid=,ppid=,etime=,command=").Output()
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		m := psLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		ppid, _ := strconv.Atoi(m[2])
+		if !want[ppid] {
+			continue
+		}
+		cmd, ok := shellCommand(m[4])
+		if !ok {
+			continue
+		}
+		pid, _ := strconv.Atoi(m[1])
+		out[ppid] = append(out[ppid], Shell{Pid: pid, Secs: etimeSecs(m[3]), Cmd: cmd})
+	}
+	return out
+}
+
+// etimeSecs reads ps's elapsed time: [[dd-]hh:]mm:ss.
+func etimeSecs(s string) int64 {
+	var days int64
+	if i := strings.Index(s, "-"); i >= 0 {
+		days, _ = strconv.ParseInt(s[:i], 10, 64)
+		s = s[i+1:]
+	}
+	var secs int64
+	for _, part := range strings.Split(s, ":") {
+		n, _ := strconv.ParseInt(part, 10, 64)
+		secs = secs*60 + n
+	}
+	return days*86400 + secs
 }

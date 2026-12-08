@@ -217,3 +217,48 @@ func TestWTTabsDragon(t *testing.T) {
 		}
 	}
 }
+
+func TestShellCommand(t *testing.T) {
+	// the monitor probe's process on the Mac, 8-Dec-2026
+	line := `/bin/zsh -c source /Users/dom/.claude/shell-snapshots/snapshot-zsh-1796422565627-u54v1z.sh 2>/dev/null || true && \builtin setopt NO_EXTENDED_GLOB 2>/dev/null || true && eval 'sleep 40; echo '"'"'probe'"'"' done' < /dev/null && pwd -P >| /tmp/claude-b1e8-cwd`
+	cmd, ok := shellCommand(line)
+	if !ok || cmd != `sleep 40; echo 'probe' done` {
+		t.Fatalf("got %q %v", cmd, ok)
+	}
+	if _, ok := shellCommand(`node /x/mcp-server.js`); ok {
+		t.Fatal("an MCP server is not a shell")
+	}
+}
+
+func TestBackgroundWork(t *testing.T) {
+	dir := t.TempDir()
+	tr := filepath.Join(dir, "s.jsonl")
+	os.WriteFile(tr, nil, 0o600)
+	os.MkdirAll(filepath.Join(dir, "s", "subagents"), 0o700)
+	os.MkdirAll(filepath.Join(dir, "s", "workflows"), 0o700)
+	w := func(name, body string) { os.WriteFile(filepath.Join(dir, "s", name), []byte(body), 0o600) }
+	w("subagents/agent-a1.meta.json", `{"agentType":"general-purpose","description":"AMA speed","requestShape":"background"}`)
+	w("subagents/agent-a1.jsonl", "{}\n")
+	w("subagents/agent-a2.meta.json", `{"agentType":"general-purpose","description":"done one","requestShape":"background","finished":true}`)
+	w("subagents/agent-a3.meta.json", `{"agentType":"Explore","description":"in the turn","requestShape":"foreground"}`)
+	w("workflows/wf_1.json", `{"runId":"wf_1","workflowName":"review","summary":"Review it","status":"running","startTime":5}`)
+	w("workflows/wf_2.json", `{"runId":"wf_2","workflowName":"old","status":"completed"}`)
+	agents, flows := backgroundWork(tr, time.Now().Add(-time.Hour).UnixMilli())
+	if len(agents) != 1 || agents[0].ID != "a1" || agents[0].Desc != "AMA speed" || agents[0].Last == 0 {
+		t.Fatalf("agents %+v", agents)
+	}
+	if len(flows) != 1 || flows[0].Name != "review" {
+		t.Fatalf("flows %+v", flows)
+	}
+	// an unfinished agent silent for more than two hours died
+	old := time.Now().Add(-3 * time.Hour)
+	os.Chtimes(filepath.Join(dir, "s", "subagents", "agent-a1.meta.json"), old, old)
+	os.Chtimes(filepath.Join(dir, "s", "subagents", "agent-a1.jsonl"), old, old)
+	if a, _ := backgroundWork(tr, time.Now().Add(-5*time.Hour).UnixMilli()); len(a) != 0 {
+		t.Fatalf("a silent agent counted: %+v", a)
+	}
+	// files from before the session started don't count
+	if a, _ := backgroundWork(tr, time.Now().Add(time.Hour).UnixMilli()); len(a) != 0 {
+		t.Fatalf("an agent from before the session: %+v", a)
+	}
+}
