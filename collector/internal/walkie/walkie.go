@@ -85,6 +85,7 @@ type registry struct {
 	Version   string `json:"version"`
 	StartedAt int64  `json:"startedAt"`
 	StatusAt  int64  `json:"statusUpdatedAt"`
+	ProcStart string `json:"procStart"` // when its process started, as ps prints it in UTC
 }
 
 type entry struct {
@@ -185,7 +186,7 @@ func live(dir string) []registry {
 			out = append(out, r)
 		}
 	}
-	return out
+	return sameProcesses(out)
 }
 
 var notWord = regexp.MustCompile(`[^A-Za-z0-9]`)

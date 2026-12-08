@@ -77,3 +77,7 @@ func commandLine(pid int) string {
 	}
 	return windows.UTF16ToString((*windows.NTUnicodeString)(unsafe.Pointer(&buf[0])).Slice())
 }
+
+// sameProcesses keeps every session here (the check for a reused process id
+// is made where ps gives a process's start in Claude Code's own format).
+func sameProcesses(regs []registry) []registry { return regs }

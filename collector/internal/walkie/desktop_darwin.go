@@ -142,21 +142,23 @@ func ghosttyTabs(ctx context.Context) []Tab {
 }
 
 // The key goes to the terminal of the tab the hub named, and only if that
-// terminal is in the session's folder (a tab moved since the hub last looked
-// must not get another session's interrupt). Ghostty delivers it to that
+// terminal is in the session's folder or shows the session's name in its
+// title (a tab moved since the hub last looked must not get another
+// session's interrupt; a terminal started with a command reports no folder). Ghostty delivers it to that
 // terminal wherever the owner's focus is.
 const ghosttyKeyScript = `on run argv
 	set wid to item 1 of argv
 	set n to (item 2 of argv) as integer
 	set dir to item 3 of argv
 	set k to item 4 of argv
+	set nm to item 5 of argv
 	if application "Ghostty" is not running then return "Ghostty is not running"
 	tell application "Ghostty"
 		repeat with w in windows
 			if (id of w) is wid then
 				if (count of tabs of w) < n then return "that tab is gone"
 				set term to focused terminal of (tab n of w)
-				if (working directory of term) is not dir then return "that tab has moved: look again"
+				if (working directory of term) is not dir and (nm is "" or (name of term) does not contain nm) then return "that tab has moved: look again"
 				send key k to term
 				return "ok"
 			end if
@@ -181,7 +183,7 @@ func PressKey(ctx context.Context, req desktopReq) error {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "/usr/bin/osascript", "-e", ghosttyKeyScript, req.Window, strconv.Itoa(req.Index), req.Dir, k).CombinedOutput()
+	out, err := exec.CommandContext(cctx, "/usr/bin/osascript", "-e", ghosttyKeyScript, req.Window, strconv.Itoa(req.Index), req.Dir, k, req.Name).CombinedOutput()
 	said := strings.TrimSpace(string(out))
 	if err != nil {
 		return errors.New("Ghostty: " + clipText(said, 200))

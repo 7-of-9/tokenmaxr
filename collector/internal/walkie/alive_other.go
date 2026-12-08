@@ -3,12 +3,14 @@
 package walkie
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // pidRunning reports whether process pid runs.
@@ -86,4 +88,52 @@ func etimeSecs(s string) int64 {
 		secs = secs*60 + n
 	}
 	return days*86400 + secs
+}
+
+const psStart = "Mon Jan _2 15:04:05 2006"
+
+// sameProcesses drops a session whose process id now belongs to another
+// process (the session died with its registry file left behind, and the id
+// was given out again): Claude Code records when its process started, and ps
+// says when the one with that id did. A session is dropped only when both
+// times read and differ; anything unclear keeps it.
+func sameProcesses(regs []registry) []registry {
+	args := []string{"-o", "pid=,lstart="}
+	any := false
+	for _, r := range regs {
+		if r.ProcStart != "" {
+			args = append(args, "-p", strconv.Itoa(r.Pid))
+			any = true
+		}
+	}
+	if !any {
+		return regs
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ps", args...)
+	cmd.Env = append(os.Environ(), "TZ=UTC", "LC_ALL=C")
+	b, _ := cmd.Output()
+	started := map[int]time.Time{}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 6 {
+			continue
+		}
+		pid, err := strconv.Atoi(f[0])
+		t, terr := time.Parse(psStart, strings.Join(f[1:], " "))
+		if err == nil && terr == nil {
+			started[pid] = t
+		}
+	}
+	out := regs[:0:0]
+	for _, r := range regs {
+		want, err := time.Parse(psStart, strings.Join(strings.Fields(r.ProcStart), " "))
+		got, ok := started[r.Pid]
+		if err == nil && ok && (got.Sub(want) > 5*time.Second || want.Sub(got) > 5*time.Second) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
