@@ -25,6 +25,7 @@ import (
 	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
 	"github.com/7-of-9/tokenmaxr/collector/internal/scan"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources"
+	"github.com/7-of-9/tokenmaxr/collector/internal/sources/antigravity"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources/claude"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources/codex"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources/cursor"
@@ -134,7 +135,7 @@ func New(homeFlag, version string, out io.Writer) (*App, error) {
 
 // DefaultSources is every parser the collector ships.
 func DefaultSources() []sources.Source {
-	return []sources.Source{claude.New(), codex.New(), grok.New(), cursor.New(), gemini.New()}
+	return []sources.Source{claude.New(), codex.New(), grok.New(), cursor.New(), gemini.New(), antigravity.New()}
 }
 
 // OpenLog starts writing collector.log; echo copies lines to w (nil: none).
@@ -200,24 +201,26 @@ func hashFn(k []byte) func(provider, nativeID string) string {
 // home) timeline in st, then the harvested evidence in ix.
 func (a *App) envFor(k []byte, cfg *store.Config, st *store.State, h homes.Home, ix *evidence.Index) *sources.Env {
 	key := h.Key()
-	codexQuota, claudeQuota := "", ""
+	codexQuota, claudeQuota, antigravityQuota := "", "", ""
 	accountQuotas := ""
 	claudeSite, claudeBrowser := "", ""
 	if h.Kind == homes.KindOS {
 		codexQuota = paths.CodexQuota(a.Home)
 		claudeQuota = paths.ClaudeQuota(a.Home)
+		antigravityQuota = paths.AntigravityQuota(a.Home)
 		accountQuotas = filepath.Join(paths.Quota(a.Home), "accounts")
 		claudeSite = paths.ClaudeSite(a.Home)
 		claudeBrowser = paths.Browser(a.Home)
 	}
 	return &sources.Env{
-		Home:          h.Path,
-		CodexHome:     h.CodexHome(a.CodexHome),
-		CodexQuota:    codexQuota,
-		ClaudeQuota:   claudeQuota,
-		AccountQuotas: accountQuotas,
-		ClaudeSite:    claudeSite,
-		ClaudeBrowser: claudeBrowser,
+		Home:             h.Path,
+		CodexHome:        h.CodexHome(a.CodexHome),
+		CodexQuota:       codexQuota,
+		ClaudeQuota:      claudeQuota,
+		AntigravityQuota: antigravityQuota,
+		AccountQuotas:    accountQuotas,
+		ClaudeSite:       claudeSite,
+		ClaudeBrowser:    claudeBrowser,
 		Machine:       cfg.MachineLabel,
 		Attribute: func(provider string, ts time.Time, sessionID string, hint sources.Hint) (string, string) {
 			return accounts.Resolve(st.Accounts, ix, key, provider, ts, sessionID, hint)

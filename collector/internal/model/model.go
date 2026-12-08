@@ -16,13 +16,18 @@ const (
 	ProviderAnthropic = "anthropic"
 	ProviderOpenAI    = "openai"
 	ProviderXAI       = "xai"
+	ProviderCursor    = "cursor"
+	ProviderGoogle    = "google"
 )
 
 // Sources.
 const (
-	SourceClaudeCode = "claude-code"
-	SourceCodex      = "codex"
-	SourceGrokCLI    = "grok-cli"
+	SourceClaudeCode  = "claude-code"
+	SourceCodex       = "codex"
+	SourceGrokCLI     = "grok-cli"
+	SourceCursor      = "cursor"
+	SourceGeminiCLI   = "gemini-cli"
+	SourceAntigravity = "antigravity"
 )
 
 // Retired Claude sources: collectors 0.4.14 to 0.4.16 also recorded the

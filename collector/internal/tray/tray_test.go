@@ -97,7 +97,7 @@ func TestProviderLines(t *testing.T) {
 	want := []ProviderLine{
 		{"xai", "Grok", "30s ago", "+10", "1.2K", "0", true},
 		{"anthropic", "Claude", "2 min ago", "+67.5K", "20.1B", "13.4B", true},
-		{"google", "Gemini", "3 d ago", "+7", "0", "900", false},
+		{"google", "Google", "3 d ago", "+7", "0", "900", false},
 	}
 	if len(v.Providers) != len(want) {
 		t.Fatalf("lines %+v", v.Providers)
@@ -111,7 +111,7 @@ func TestProviderLines(t *testing.T) {
 	for i, w := range []string{
 		"Grok   30s ago   +10 | 24h _1.2K   30d __._0",
 		"Claude   2 min ago   +67.5K | 24h 20.1B   30d 13.4B",
-		"Gemini   3 d ago   +7 | 24h __._0   30d ._900",
+		"Google   3 d ago   +7 | 24h __._0   30d ._900",
 	} {
 		if got := vis(v.Providers[i].Text(" | ")); got != w {
 			t.Errorf("menu line %d\n got %q\nwant %q", i, got, w)

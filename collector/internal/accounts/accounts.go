@@ -16,6 +16,7 @@ import (
 	"github.com/7-of-9/tokenmaxr/collector/internal/evidence"
 	"github.com/7-of-9/tokenmaxr/collector/internal/model"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources"
+	"github.com/7-of-9/tokenmaxr/collector/internal/sources/antigravity"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources/cursor"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources/gemini"
 	"github.com/7-of-9/tokenmaxr/collector/internal/store"
@@ -44,7 +45,12 @@ func Probe(userHome, codexHome string) []Observation {
 	if id, label, ok := cursor.Account(userHome); ok {
 		out = append(out, Observation{Provider: cursor.ProviderName, NativeID: id, Label: joinLabel(label)})
 	}
-	if id, label, ok := gemini.Account(userHome); ok {
+	googleSeen := ""
+	if id, label, ok := antigravity.Account(userHome); ok {
+		googleSeen = id
+		out = append(out, Observation{Provider: antigravity.ProviderName, NativeID: id, Label: joinLabel(label)})
+	}
+	if id, label, ok := gemini.Account(userHome); ok && id != googleSeen {
 		out = append(out, Observation{Provider: gemini.ProviderName, NativeID: id, Label: joinLabel(label)})
 	}
 	return out

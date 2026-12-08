@@ -18,6 +18,8 @@ import { handlePrompts } from '../src/lib/prompts.js'
 import { handlePromptCounts } from '../src/lib/prompt-counts.js'
 import { handleLimits } from '../src/lib/limits.js'
 import { handleLimitProjects } from '../src/lib/limit-projects.js'
+import { handleActivity } from '../src/lib/activity.js'
+import { handleTracking } from '../src/lib/tracking.js'
 import { handleLink } from '../src/lib/link.js'
 import { handleFleetDictation, handleFleetGitHub } from '../src/lib/fleet-github.js'
 import { handleFleetDictationStatus } from '../src/lib/fleet-dictation-status.js'
@@ -35,7 +37,9 @@ const ROUTES = [
   ['GET', /^\/api\/usage$/, withOptionalBrowserSession(handleUsage)],
   ['GET', /^\/api\/prompt-counts$/, handlePromptCounts],
   ['GET', /^\/api\/limits$/, withBrowserSession(handleLimits)],
+  ['GET', /^\/api\/limits\/activity$/, withBrowserSession(handleActivity)],
   ['GET', /^\/api\/limits\/([a-f0-9]{32})\/projects$/, withBrowserSession(handleLimitProjects), 'id'],
+  ['GET,PUT', /^\/api\/tracking$/, withBrowserSession(handleTracking)],
   ['GET', /^\/api\/prompts$/, withBrowserSession(handlePrompts)],
   ['GET', /^\/api\/prompts\/([^/]+)$/, withBrowserSession(handlePrompts), 'id'],
   ['GET,PUT,DELETE', /^\/api\/fleet\/github$/, handleFleetGitHub],

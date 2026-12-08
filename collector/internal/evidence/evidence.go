@@ -65,6 +65,7 @@ const (
 	SrcGrokSession     = "grok-session"
 	SrcGrokLogin       = "grok-login"
 	SrcGeminiAccounts  = "gemini-accounts"
+	SrcAntigravityLog  = "antigravity-log"
 	SrcCursorRetrieval = "cursor-retrieval-log"
 	SrcProbe           = "probe"
 )
@@ -279,7 +280,7 @@ func Build(recs []Record, spans []Span) *Index {
 				p.procUser[r.Proc] = append(p.procUser[r.Proc], s)
 			case r.Source == SrcCursorRetrieval && r.Proc != "":
 				p.winOwner[r.Proc] = append(p.winOwner[r.Proc], s)
-			case r.Source == SrcGeminiAccounts:
+			case r.Source == SrcGeminiAccounts || r.Source == SrcAntigravityLog:
 				p.gemini = append(p.gemini, gemRec{ts: r.TS, acct: acct, sole: r.Sole})
 			}
 			p.samples = append(p.samples, s)

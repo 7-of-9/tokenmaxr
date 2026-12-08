@@ -9,6 +9,7 @@ import (
 
 	"github.com/7-of-9/tokenmaxr/collector/internal/limits"
 	"github.com/7-of-9/tokenmaxr/collector/internal/model"
+	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
 	"github.com/7-of-9/tokenmaxr/collector/internal/sources"
 )
 
@@ -17,7 +18,11 @@ func main() {
 	if err != nil || home == "" {
 		os.Exit(1)
 	}
-	items := limits.Collect(&sources.Env{Home: home})
+	env := &sources.Env{Home: home}
+	if appHome, err := paths.Home(""); err == nil && appHome != "" {
+		env.AntigravityQuota = paths.AntigravityQuota(appHome)
+	}
+	items := limits.Collect(env)
 	if items == nil {
 		items = []model.LimitSnapshot{}
 	}

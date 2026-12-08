@@ -127,14 +127,14 @@ export async function handleLimitProjects(req, rawCtx) {
   const weekly = snapshots.filter(r => r.provider === meter.provider && r.acct === meter.acct &&
     (r.org || '') === (meter.org || '') && r.window === 'week' && !r.scope && r.status !== 'disabled' && labelled(r.acctQ))
     .sort((a, b) => b.observedAt.localeCompare(a.observedAt))[0]
-  // A model-scoped week on this account (Claude's Fable week): that model's tokens are also counted apart, per
-  // project, so the page can show which projects spend it (owner direction 2026-11-29). The first by name, as
-  // the page's battery shows. Absent without such a week: the answer is then unchanged.
+  // A model-scoped week on this account (Claude's Fable week, or Antigravity's "Claude & GPT" 3P week): those
+  // models' tokens are also counted apart, per project, so the page can show which projects spend it (owner
+  // direction 2026-11-29). Multi-model scopes like "Claude & GPT" match any listed family.
   const scope = snapshots.filter(r => r.provider === meter.provider && r.acct === meter.acct && (r.org || '') === (meter.org || '') &&
     r.window === 'week' && r.scope && r.status !== 'disabled' && labelled(r.acctQ))
     .map(r => String(r.scope)).sort((a, b) => a.localeCompare(b))[0] || null
-  const scopeNeedle = scope ? scope.toLowerCase() : null
-  const inScope = e => scopeNeedle !== null && typeof e.model === 'string' && e.model.toLowerCase().includes(scopeNeedle)
+  const scopeNeedles = scope ? scope.toLowerCase().split(/\s*(?:&|,|\band\b)\s*/i).filter(Boolean) : []
+  const inScope = e => scopeNeedles.length > 0 && typeof e.model === 'string' && scopeNeedles.some(n => e.model.toLowerCase().includes(n))
   const windows = new Map()
   for (const r of wanted) {
     const w = r === 'reset' ? weeklyRange(weekly?.resetsAt, nowMs) : {

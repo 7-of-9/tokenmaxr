@@ -87,6 +87,9 @@ type Env struct {
 	// ClaudeQuota is the collector's own Claude Code usage reading
 	// (accountusage.ClaudeReading; "" if none). OS home only.
 	ClaudeQuota string
+	// AntigravityQuota is a collector-owned file holding a fresh Antigravity
+	// usage snapshot from `agy usage --json` ("" if none). OS home only.
+	AntigravityQuota string
 	// AccountQuotas contains independent, account-bound provider snapshots.
 	// Sign-in methods and credentials belong to the provider adapters, not here.
 	AccountQuotas string

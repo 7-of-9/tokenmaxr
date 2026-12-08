@@ -46,4 +46,5 @@ export function useAuth({ enabled = true } = {}) {
   return auth
 }
 
-export function useAuthLinks() { return authUrls(useLocation(), !import.meta.env.DEV) }
+// The dev server signs in with GitHub only, so its links carry no Microsoft sign-in
+export function useAuthLinks() { const urls = authUrls(useLocation(), !import.meta.env.DEV); return import.meta.env.DEV ? { ...urls, signInMicrosoft: '' } : urls }

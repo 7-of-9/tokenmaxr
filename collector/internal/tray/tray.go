@@ -173,7 +173,7 @@ var Providers = []struct{ ID, Name string }{
 	{"openai", "OpenAI"},
 	{"xai", "Grok"},
 	{"cursor", "Cursor"},
-	{"google", "Gemini"},
+	{"google", "Google"},
 }
 
 func rank(provider string) int {

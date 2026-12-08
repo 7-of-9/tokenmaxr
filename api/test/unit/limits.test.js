@@ -15,7 +15,7 @@ test('Codex quota provenance survives validation and prevents old collectors ove
   for (const invalid of [{ acct: '' }, { quotaSource: 'thread' }, { acctQ: 'inferred' }, { quotaSource:'login-timeline',source: 'claude-code', provider: 'anthropic',acctQ:'timeline' }]) {
     assert.equal(validateLimit({ ...codex, ...invalid }, NOW).ok, false)
   }
-  for (const [provider,source] of [['anthropic','claude-code'],['xai','grok-cli'],['cursor','cursor'],['google','gemini-cli']]) {
+  for (const [provider,source] of [['anthropic','claude-code'],['xai','grok-cli'],['cursor','cursor'],['google','gemini-cli'],['google','antigravity']]) {
     assert.equal(validateLimit({...codex,provider,source},NOW).value.quotaSource,'account-api')
   }
   const store = memoryStore()

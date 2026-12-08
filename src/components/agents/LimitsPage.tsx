@@ -324,7 +324,8 @@ function ReaderNote({ account }: { account: Account }) {
   const when = READ_AT.format(new Date(same.reduce((at, r) => Math.max(at, r.at), 0)))
   const again = 'The collector tries again every 10 minutes.'
   // [text, why, a sign-in click helps, amber]
-  const [text, why, click, warn]: [string, string, boolean, boolean] = !first
+  // [what the row said before 0.4.59 (kept for reference), why, a sign-in click helps, amber]
+  const [, why, , warn]: [string, string, boolean, boolean] = !first
     ? ['sign in', `No collector reads this account's limit resets from claude.ai yet.`, true, false]
     : first.state === 'window-open'
       ? [`sign-in window open on ${on}`, `A sign-in window for ${who} is open on ${on}. Sign in to claude.ai there, then close that whole window: the collector reads the account only after it is closed, within a minute.`, true, false]
@@ -341,13 +342,22 @@ function ReaderNote({ account }: { account: Account }) {
                 : first.state === 'signed-out'
                   ? ['sign in again', `${on}: signed out of claude.ai as ${who}.`, true, true]
                   : [`not read since ${DAY_MONTH.format(new Date(first.at))}`, `Last read on ${on} at ${READ_AT.format(new Date(first.at))}: is its collector running?`, true, true]
+  // The row says only which sign-in is missing (owner direction 2026-12-07, as in the app: "sign in web"); how it
+  // stands goes in the note.
   const tone = warn ? ' is-warn' : ''
-  if (!click || !SIGN_IN_LINKS) {
-    const tip = click ? `${why} On a computer with tokenmaxr, run \`tokenmaxr claude-web add ${who}\` and sign in as ${who} in the window it opens.` : why
-    return <span className={`limits-reader${tone}`} title={tip} role="note" aria-label={tip}>{text}</span>
+  const where = `Sign in to claude.ai as ${who} in Chrome on any computer running tokenmaxr (0.4.59 or later, its remote debugging on): one sign-in on any machine counts, and its name then shows under the resets.`
+  if (!SIGN_IN_LINKS) {
+    const tip = `${why} ${where}`
+    return <span className={`limits-reader${tone}`} title={tip} role="note" aria-label={tip}>sign in web</span>
   }
-  const tip = `${why} Click to sign in to claude.ai as ${who} in a Chrome window that tokenmaxr (0.4.35 or later) opens on this computer (a window already open comes to the front); it then reads this account's limit resets every hour. Chrome asks before it opens tokenmaxr.`
-  return <a className={`limits-reader is-link${tone}`} href={signInLink(account)} title={tip} aria-label={tip}>{text}</a>
+  const tip = `${why} Click to open claude.ai's sign-in in Chrome on this computer (tokenmaxr asks Chrome; Chrome asks before it opens tokenmaxr). ${where}`
+  return <a className={`limits-reader is-link${tone}`} href={signInLink(account)} title={tip} aria-label={tip}>sign in web</a>
+}
+
+/** The machines a cell's figures come from, in small type under it (owner direction 2026-12-07, as in the app). */
+function MachineNote({ on }: { on: string }) {
+  if (!on) return null
+  return <span className="limits-on" title={on}>{on}</span>
 }
 
 /** Where and when claude.ai was read for an account: "STUDIO 5 Dec, 07:36, MINI 5 Dec, 07:10". */
@@ -364,9 +374,53 @@ function NoResets({ account }: { account: Account }) {
   return <span className="limits-resets-none" title={tip} role="note" aria-label={tip}>no resets</span>
 }
 
+/**
+ * A Claude account's resets as the app shows them (owner direction 2026-12-07: "the purple reset icon and the count,
+ * and the green reset icon and the count. Purple is for Fable resets, green is for overall weekly resets ... not even
+ * the word reset"): a purple ↻ and the Fable resets held, a green ↻ and every other kind together (the weekly one
+ * with the rare full or 5-hour one), each kind and its use-by date on hover, the machines that read claude.ai in small
+ * type under it; "sign in web" when no machine reads the account there.
+ */
+function ClaudeResets({ account, now }: { account: Account; now: number }) {
+  const readers = account.readers.filter(r => r.state === 'ok')
+  if (readers.length === 0) {
+    return <span className="limits-resets-cell"><span className="limits-resets-group"><ReaderNote account={account} /></span></span>
+  }
+  const fable = account.resets.filter(held => /fable/i.test(held.kind))
+  const rest = account.resets.filter(held => !/fable/i.test(held.kind))
+  const sum = (list: typeof account.resets) => list.reduce((n, held) => n + held.count, 0)
+  const atLeast = rest.some(held => held.atLeast)
+  const first = account.resets.map(held => held.expiresAt).filter((at): at is number => at !== null).sort((a, b) => a - b)[0] ?? null
+  const soon = first !== null && first - now < 2 * 86_400_000 ? ' is-soon' : ''
+  const kinds = account.resets.map(held => [
+    held.atLeast ? 'Claude Code reports an unused reset, not how many or of which kind' : `${held.count} ${held.kind || 'limit reset'}`,
+    held.expiresAt !== null ? `use by ${RESET_DATE.format(new Date(held.expiresAt))}` : '',
+  ].filter(Boolean).join(', ')).join(' · ')
+  const page = RESET_PAGE[account.provider]
+  const tip = [
+    `Fable resets (purple) refill the Fable week; weekly resets (green) refill the whole week`,
+    kinds || 'no unused limit resets',
+    `read from claude.ai on ${readOn(account)}`,
+    page ? `opens ${page.site}: be signed in there as ${account.email || 'this account'} to use one` : '',
+  ].filter(Boolean).join(' · ')
+  const icon = <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" /></svg>
+  const pair = (n: number, kind: string, plus = false) =>
+    <span className={`limits-resets__${kind}${n === 0 && !plus ? ' is-zero' : ''}`}>{icon}<strong>{n}{plus ? '+' : ''}</strong></span>
+  const body = <>{pair(sum(fable), 'fable')}{pair(sum(rest), 'week', atLeast)}</>
+  return <span className="limits-resets-cell">
+    <span className="limits-resets-group">
+      {page
+        ? <a className={`limits-resets is-pair${soon}`} href={page.url} target="_blank" rel="noreferrer noopener" title={tip} aria-label={tip}>{body}</a>
+        : <span className={`limits-resets is-pair${soon}`} title={tip} role="img" aria-label={tip}>{body}</span>}
+    </span>
+    <MachineNote on={readers.map(r => r.machine).join(', ')} />
+  </span>
+}
+
 function ResetsTag({ account, now }: { account: Account; now: number }) {
   const count = resetCount(account)
   const note = <ReaderNote account={account} />
+  if (account.provider === 'anthropic') return <ClaudeResets account={account} now={now} />
   if (count === 0) return <span className="limits-resets-group">{note}<NoResets account={account} /></span>
   const first = account.resets[0].expiresAt
   // Claude Code records only that a reset is held, not how many: "1+".
@@ -406,7 +460,12 @@ function ResetsTag({ account, now }: { account: Account; now: number }) {
  */
 function CreditTag({ account }: { account: Account }) {
   const credit = account.credit
-  if (!credit) return null
+  if (!credit) {
+    // A Claude account with no reading of its credit at all: the Console is where it is read.
+    return account.provider === 'anthropic' && account.email
+      ? <ConsoleSignIn account={account} why={`No machine's Chrome is signed in to the Claude Console (platform.claude.com) for this account, where what is left of the plan's API credit is read.`} />
+      : null
+  }
   const amount = money(credit.remaining, credit.currency)
   const date = (at: number | null) => at !== null ? RESET_DATE.format(new Date(at)) : ''
   // A monthly credit read from claude.ai's billing page is the month's amount, not what is left (owner report
@@ -426,15 +485,25 @@ function CreditTag({ account }: { account: Account }) {
   const tag = <span className={`limits-credit${credit.remaining === 0 ? ' is-spent' : ''}`} title={tip} role="img" aria-label={tip}>
     <span>API</span>{amount}{credit.monthly ? '/mo' : <span>left</span>}
   </span>
-  if (!credit.consoleSignedOut || !SIGN_IN_LINKS || !account.acct) return tag
+  if (!credit.consoleSignedOut) {
+    return credit.machine ? <span className="limits-cell">{tag}<MachineNote on={credit.machine} /></span> : tag
+  }
+  return <ConsoleSignIn account={account} why={`What is left of the plan's ${amount} a month is only on the Claude Console (platform.claude.com), which no machine's Chrome is signed in to for this account.`} />
+}
+
+/**
+ * The Console sign-in the API cell asks for (owner direction 2026-12-07: "on the column where you show APIs, if I'm not
+ * signed in, you need to say sign in console"): one sign-in in Chrome on any machine counts.
+ */
+function ConsoleSignIn({ account, why }: { account: Account; why: string }) {
   const who = account.email || 'this account'
-  // One sign-in on any computer with tokenmaxr counts (owner direction 2026-12-07: "It just needs to be signed in
-  // somewhere ... Just \"Sign in\"").
-  const how = `What is left of the plan's ${amount} a month is on the Claude Console (platform.claude.com), which no collector is signed in to as ${who}. Click to open a Chrome window on this computer that says which sign-in is missing and takes you to the Console's (Chrome asks before it opens tokenmaxr); sign in there as ${who} (Google or an email code): what is left then shows here within minutes.`
-  return <>
-    {tag}
-    <a className="limits-reader is-link" href={consoleLink(account)} title={how} aria-label={how}>sign in</a>
-  </>
+  const where = `Sign in to the Console as ${who} in Chrome on any computer running tokenmaxr (0.4.59 or later, its remote debugging on): what is left then shows here within minutes, with that machine's name under it.`
+  if (!SIGN_IN_LINKS || !account.acct) {
+    const tip = `${why} ${where}`
+    return <span className="limits-reader" title={tip} role="note" aria-label={tip}>sign in console</span>
+  }
+  const tip = `${why} Click to open the Console's sign-in in Chrome on this computer (Chrome asks before it opens tokenmaxr). ${where}`
+  return <a className="limits-reader is-link" href={consoleLink(account)} title={tip} aria-label={tip}>sign in console</a>
 }
 
 const emailClass = (account: Account) => `limits-line__email${account.payer?.retired ? ' is-retired' : ''}`

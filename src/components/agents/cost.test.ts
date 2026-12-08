@@ -106,6 +106,10 @@ assert.equal(lookupPrice('gemini-2.5-pro-preview-06-05', table)?.id, 'gemini-2.5
 assert.equal(lookupPrice('gemini-2.5-flash-preview-05-20', table)?.id, 'gemini-2.5-flash')
 assert.equal(lookupPrice('gemini-2.5-flash-lite', table)?.via, 'exact')
 assert.equal(lookupPrice('gemini-2.5-flash-lite-preview-06-17', table)?.id, 'gemini-2.5-flash-lite', '-lite is not priced as full Flash')
+// Antigravity (SPEC "Antigravity"): 3P Claude effort suffixes price at Anthropic's rates; unpublished Gemini 4 models stay unpriced.
+assert.equal(lookupPrice('claude-opus-5-5-high', table)?.id, 'claude-opus-5-5')
+assert.equal(lookupPrice('claude-sonnet-5-5-medium', table)?.id, 'claude-sonnet-5-5')
+assert.equal(lookupPrice('gemini-4-neon-high', table), null, 'unpublished preview models remain unpriced')
 for (const id of ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview', 'gemini-3.1-pro-preview']) {
   const p = table.models[id]
   assert.equal(p.provider, 'google')

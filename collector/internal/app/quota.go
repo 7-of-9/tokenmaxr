@@ -66,6 +66,7 @@ var quotaProviders = []struct {
 	{model.ProviderAnthropic, model.SourceClaudeCode, quotaRefreshEvery},
 	{model.ProviderOpenAI, model.SourceCodex, quotaRefreshEvery},
 	{model.ProviderXAI, model.SourceGrokCLI, quotaRefreshEvery},
+	{model.ProviderGoogle, model.SourceAntigravity, quotaRefreshEvery},
 	{claudeSite, model.SourceClaudeCode, claudeSiteEvery},
 }
 
@@ -77,7 +78,7 @@ func quietQuotaErr(err error) bool {
 	return errors.Is(err, errQuotaNotInUse) || errors.Is(err, accountusage.ErrNoClaude) || errors.Is(err, accountusage.ErrNoWebSignIn) ||
 		errors.Is(err, accountusage.ErrNoClaudeUsage) || errors.Is(err, accountusage.ErrNoChromeLink) ||
 		errors.Is(err, accountusage.ErrNothingDue) ||
-		errors.Is(err, accountusage.ErrNoGrok) || errors.Is(err, accountusage.ErrNoClient)
+		errors.Is(err, accountusage.ErrNoGrok) || errors.Is(err, accountusage.ErrNoAntigravity) || errors.Is(err, accountusage.ErrNoClient)
 }
 
 func exists(path string) bool {
@@ -108,6 +109,11 @@ func (a *App) refreshQuotaWithClient(ctx context.Context, provider string) error
 			return errQuotaNotInUse
 		}
 		return accountusage.RefreshGrok(ctx, a.UserHome, filepath.Join(work, "grok"))
+	case model.ProviderGoogle:
+		if !exists(filepath.Join(a.UserHome, ".gemini", "antigravity-cli")) && !exists(filepath.Join(a.UserHome, ".gemini", "antigravity")) {
+			return errQuotaNotInUse
+		}
+		return accountusage.RefreshAntigravity(ctx, a.UserHome, filepath.Join(work, "antigravity"), paths.AntigravityQuota(a.Home), a.Now())
 	}
 	return errQuotaNotInUse
 }

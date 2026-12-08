@@ -56,6 +56,8 @@ export function authUrls(location: { pathname: string; search: string; hash: str
   const returnTo = current.startsWith('/') && !current.startsWith('//') && !current.includes('\\') ? current : '/tokens'
   return {
     signIn: `/.auth/login/github?post_login_redirect_uri=${encodeURIComponent(returnTo)}`,
+    // the owner's other account (AGENTS_OWNER_IDS), equal to the GitHub one (owner direction 7-Dec-2026); production only
+    signInMicrosoft: `/.auth/login/aad?post_login_redirect_uri=${encodeURIComponent(returnTo)}`,
     signOut: `${persistent ? '/api/session/logout' : '/.auth/logout'}?post_logout_redirect_uri=${encodeURIComponent(returnTo)}`,
   }
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/7-of-9/tokenmaxr/collector/internal/app"
 	"github.com/7-of-9/tokenmaxr/collector/internal/buildinfo"
 	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
+	"github.com/7-of-9/tokenmaxr/collector/internal/walkie"
 )
 
 // version is set with -ldflags "-X main.version=0.1.0"; "dev" never self-updates.
@@ -95,6 +96,10 @@ commands:
   uninstall [--purge] quit the app, remove autostart and the PATH entry
                       (--purge: all local data)
   version             print the version
+  walkie board|follow|send
+                      answer a walkie hub (a phone console for your Claude
+                      Code sessions): what an SSH key limited to this command
+                      may ask for, and nothing more
 
 --home DIR (or $TOKENMAXR_HOME) overrides the state directory.
 `
@@ -120,6 +125,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		rest = []string{"app"}
 	}
 	cmd, rest := rest[0], rest[1:]
+	// walkie answers the owner's walkie hub over SSH (its key is forced to
+	// this command) and touches nothing of the app's: no state, lock or log.
+	if cmd == "walkie" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return walkie.Main(ctx, rest, os.Getenv, os.Stdin, stdout)
+	}
 	// github takes its subcommand before any flags: github login --label X.
 	sub := ""
 	if (cmd == "github" || cmd == "claude-web") && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {

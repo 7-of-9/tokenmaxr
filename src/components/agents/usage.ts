@@ -14,13 +14,13 @@ import type {
 
 export const PROVIDERS: Provider[] = ['anthropic', 'openai', 'xai', 'cursor', 'google']
 
-/** Google's provider is labelled by its CLI, the only Google source (SPEC "Gemini CLI"). */
+/** Provider display names (Google covers Gemini CLI and Antigravity). */
 export const PROVIDER_LABEL: Record<Provider, string> = {
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   xai: 'xAI',
   cursor: 'Cursor',
-  google: 'Gemini',
+  google: 'Google',
 }
 
 export const METRIC_LABEL: Record<Metric, string> = {

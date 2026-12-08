@@ -478,7 +478,61 @@ a.limits-resets:focus-visible { outline: 2px solid var(--resets); outline-offset
 .limits-resets-none { flex: none; color: var(--gh-muted); font-size: 12px; line-height: 25px; white-space: nowrap; cursor: help; }
 
 /* Other's lines end in their reason, which takes the push to the right instead. */
-.limits-unmetered__line .limits-resets-group { margin-left: 0; }
+.limits-unmetered__line .limits-resets-group,
+.limits-unmetered__line .limits-resets-cell { margin-left: 0; }
+
+/* A Claude account's resets (LimitsPage.tsx ClaudeResets): the group in a cell that takes the push to the right and
+   holds, under it, the machines that read claude.ai. */
+.limits-resets-cell {
+  position: relative;
+  display: flex;
+  flex: 0 100000 auto;
+  min-width: min-content;
+  margin-left: auto;
+}
+
+.limits-resets-cell > .limits-resets-group { flex: 1 1 auto; margin-left: 0; }
+.limits-line__who > .limits-resets-cell { flex-shrink: 100000; }
+
+/* The app's two icons: a purple one and the Fable resets, a green one and the rest; a count of 0 dim. */
+.limits-resets.is-pair {
+  --resets: var(--gh-muted);
+
+  gap: 9px;
+  border-color: var(--gh-border);
+  background: transparent;
+}
+
+.agents-page a.limits-resets.is-pair:hover { background: rgba(255, 255, 255, 0.06); }
+.limits-resets.is-pair.is-soon { border-color: color-mix(in srgb, var(--lim-warn) 70%, transparent); }
+.limits-resets__fable,
+.limits-resets__week { display: inline-flex; align-items: center; gap: 4px; }
+.limits-resets__fable { color: #b48cff; }
+.limits-resets__week { color: var(--lim-go); }
+.limits-resets__fable.is-zero,
+.limits-resets__week.is-zero { color: var(--gh-muted); opacity: 0.7; }
+
+/* A cell with the machine its figure comes from in small type under it (owner direction 2026-12-07: "The machine
+   name just underneath them in small type"), hung below so the line keeps its height and the row grows instead. */
+.limits-cell { position: relative; display: inline-flex; flex: none; }
+
+.limits-on {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 0;
+  overflow: hidden;
+  max-width: 16ch;
+  color: var(--gh-muted);
+  font-size: 10.5px;
+  line-height: 12px;
+  letter-spacing: 0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.limits-line:has(.limits-on),
+.limits-unmetered__line:has(.limits-on) { padding-bottom: 22px; }
 
 /* The plan's API credit: a small "API" label, then what is left. */
 .limits-credit {

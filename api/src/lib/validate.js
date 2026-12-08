@@ -14,6 +14,7 @@ export const SOURCE_PROVIDER = {
   'grok-cli': 'xai',
   cursor: 'cursor',
   'gemini-cli': 'google',
+  antigravity: 'google',
   'web-claude': 'anthropic',
   'native-claude': 'anthropic',
   // Claude chat whose client was not recorded (SPEC "Claude chat").

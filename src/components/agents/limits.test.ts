@@ -1,6 +1,6 @@
 // Assertions for limits.ts. Run: node --experimental-strip-types src/components/agents/limits.test.ts
 import assert from 'node:assert/strict'
-import { activityReading, accountName, money, resetCount, signInLink, consoleLink, accountTrackingKey, buildAccounts, countdown, countdownParts, initializeTracking, mockLimits, resetClock, sortByAvailability, parsePlanOverrides, parseTracking, resetSeverity, scopedWeekMeters, severityColor, trackedChoice, weeklyMeter, type Account, type LimitRow } from './limits.ts'
+import { activityReading, accountName, availablePercent, money, resetCount, signInLink, consoleLink, accountTrackingKey, buildAccounts, countdown, countdownParts, initializeTracking, mockLimits, resetClock, sortByAvailability, parsePlanOverrides, parseTracking, resetSeverity, scopedWeekMeters, severityColor, trackedChoice, weeklyMeter, type Account, type LimitRow } from './limits.ts'
 
 const NOW = Date.parse('2026-10-01T12:00:00Z')
 const iso = (ms: number) => new Date(NOW + ms).toISOString()
@@ -631,4 +631,18 @@ console.log('limits.test.ts: ok')
   assert.deepEqual(quiet.readers.map((r) => r.state), ['stale'])
   // The button names the line, so the machine reports on it.
   assert.equal(signInLink(open), `tokenmaxr://claude-sign-in?email=way%40example.com&acct=${claude.acct}&org=o_1&kind=personal`)
+}
+
+// Antigravity (provider google, source antigravity): primary weekly + 5h meters.
+{
+  const agy = { provider: 'google', source: 'antigravity', acct: 'a_' + '9'.repeat(16), acctQ: 'recorded', plan: 'Antigravity', label: 'agy@example.com', observedAt: iso(-5 * 60_000) } as const
+  const [account] = buildAccounts([
+    { ...agy, id: '1'.repeat(32), window: 'week', usedPercent: 12.5, resetsAt: iso(6 * 24 * H), status: 'ok' },
+    { ...agy, id: '2'.repeat(32), window: 'session', usedPercent: 4, resetsAt: iso(4 * H), status: 'ok' },
+  ], NOW)
+  assert.equal(account.provider, 'google')
+  assert.equal(account.tool, 'Antigravity')
+  assert.equal(account.plan, 'Antigravity')
+  assert.equal(availablePercent(weeklyMeter(account)!), 87.5)
+  assert.deepEqual(scopedWeekMeters(account), [])
 }

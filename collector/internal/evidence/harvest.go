@@ -102,7 +102,7 @@ func (h *harvester) changed(path string) (os.FileInfo, bool) {
 func Harvest(o Options, marks map[string]Mark) Result {
 	res := Result{Labels: map[string]string{}, Complete: true}
 	h := &harvester{o: o, marks: marks, res: &res}
-	for _, f := range []func() bool{h.claude, h.codex, h.grok, h.gemini, h.cursor} {
+	for _, f := range []func() bool{h.claude, h.codex, h.grok, h.gemini, h.antigravity, h.cursor} {
 		if !f() {
 			res.Complete = false
 			break

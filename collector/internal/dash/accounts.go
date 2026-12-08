@@ -59,6 +59,7 @@ var ToolLabel = map[string]string{
 	"grok-cli":    "Grok",
 	"cursor":      "Cursor",
 	"gemini-cli":  "Gemini",
+	"antigravity": "Antigravity",
 }
 
 // ProviderOrder is the order the page lists providers in (limits.ts
@@ -72,7 +73,10 @@ const week = 7 * 24 * time.Hour
 // (Claude Code's 5-hour session and 7-day week). Codex maps windows of other
 // lengths to the same names, so its readings are left alone (limits.ts
 // WINDOW_MS).
-var windowLength = map[string]time.Duration{"claude-code|session": 5 * time.Hour, "claude-code|week": week}
+var windowLength = map[string]time.Duration{
+	"claude-code|session": 5 * time.Hour, "claude-code|week": week,
+	"antigravity|session": 5 * time.Hour, "antigravity|week": week,
+}
 
 // sideWindows are not meters: they never become a gauge or block an account
 // (limits.ts SIDE_WINDOWS).

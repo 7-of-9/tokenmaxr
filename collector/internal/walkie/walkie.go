@@ -1,0 +1,393 @@
+// Package walkie is `tokenmaxr walkie`: what the owner's walkie hub (a
+// push-to-talk phone console for his Claude Code sessions, on another of his
+// machines) may ask of this one, and nothing more.
+//
+// The hub's SSH key is limited to this command by its authorized_keys line:
+//
+//	restrict,from="<hub's addresses>",command="<path to tokenmaxr> walkie" ssh-ed25519 ... walkie-hub@...
+//
+// so it gets no shell, no files and no forwarding. It names one of three
+// requests in SSH_ORIGINAL_COMMAND (run by hand, the arguments instead), all
+// about this account's Claude Code sessions:
+//
+//	board                   every 8 s, one JSON line: the live sessions, with
+//	                        the end of each transcript that has grown
+//	follow <sessionId> <n>  a session's transcript from byte n (-1: the last
+//	                        400 KB), as it grows
+//	send <name> <mode>      deliver the text on stdin to the live session
+//	                        <name> (base64url), through Claude Code's own
+//	                        cross-session messaging: a headless claude whose
+//	                        only tool is SendMessage. <mode> is bypass or
+//	                        default, the target's permission class (Claude
+//	                        Code holds a message across classes for approval).
+package walkie
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
+)
+
+// Interval is how often board reports; Poll how often follow looks for more.
+var (
+	Interval = 8 * time.Second
+	Poll     = 500 * time.Millisecond
+)
+
+const (
+	relayName   = "walkie"  // the relay session's name; never listed
+	tailBytes   = 96 << 10  // the end of a transcript board sends
+	backlog     = 400 << 10 // what follow -1 starts with
+	chunk       = 1 << 20   // the most follow sends in one line
+	maxMessage  = 20000     // characters
+	marker      = "[walkie] "
+	relayPrompt = `You are a delivery relay and nothing else.
+Call the SendMessage tool exactly once, with "to" set to %q and "message" set to the text between the
+BEGIN and END lines below, copied exactly, character for character, with nothing added, removed or reworded.
+Do not do anything else. Afterwards reply with the single word: sent. If the call fails, reply with the error.
+BEGIN
+%s
+END`
+)
+
+var (
+	sessionID = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
+	offset    = regexp.MustCompile(`^-?\d{1,15}$`)
+	plain     = regexp.MustCompile(`^[A-Za-z0-9 ,.?!]*`)
+)
+
+// registry is what Claude Code keeps in sessions/<pid>.json for a running session.
+type registry struct {
+	Pid       int    `json:"pid"`
+	SessionID string `json:"sessionId"`
+	Cwd       string `json:"cwd"`
+	Name      string `json:"name"`
+	Status    string `json:"status"`
+	Kind      string `json:"kind"`
+	Version   string `json:"version"`
+	StartedAt int64  `json:"startedAt"`
+	StatusAt  int64  `json:"statusUpdatedAt"`
+}
+
+type entry struct {
+	Pid       int    `json:"pid"`
+	Name      string `json:"name"`
+	Status    string `json:"status,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Cwd       string `json:"cwd,omitempty"`
+	SessionID string `json:"sessionId"`
+	Version   string `json:"version,omitempty"`
+	StartedAt int64  `json:"startedAt,omitempty"`
+	StatusAt  int64  `json:"statusAt,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	MtimeMs   int64  `json:"mtimeMs,omitempty"`
+	Tail      string `json:"tail,omitempty"`
+}
+
+// Main answers one request and returns the exit code.
+func Main(ctx context.Context, args []string, getenv func(string) string, stdin io.Reader, stdout io.Writer) int {
+	words := strings.Fields(getenv("SSH_ORIGINAL_COMMAND"))
+	if len(words) == 0 {
+		words = args
+	}
+	w := &writer{enc: json.NewEncoder(stdout)}
+	dir := claudeDir(getenv)
+	verb := ""
+	if len(words) > 0 {
+		verb = words[0]
+	}
+	arg := func(i int) string {
+		if i < len(words) {
+			return words[i]
+		}
+		return ""
+	}
+	switch verb {
+	case "board":
+		return board(ctx, dir, w)
+	case "follow":
+		return follow(ctx, dir, arg(1), arg(2), w)
+	case "send":
+		return send(ctx, dir, getenv, arg(1), arg(2), stdin, w)
+	}
+	w.say(map[string]string{"t": "error", "text": "walkie: board, follow or send only"})
+	return 2
+}
+
+type writer struct {
+	enc *json.Encoder
+	err error
+}
+
+// say writes one JSON line; once the hub has hung up it stops the request.
+func (w *writer) say(v any) bool {
+	if w.err == nil {
+		w.err = w.enc.Encode(v)
+	}
+	return w.err == nil
+}
+
+func claudeDir(getenv func(string) string) string {
+	if d := getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		return d
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".claude")
+}
+
+// live lists the sessions whose process still runs (a session that died
+// without tidying up leaves its file behind), never the relay's own.
+func live(dir string) []registry {
+	files, _ := filepath.Glob(filepath.Join(dir, "sessions", "*.json"))
+	var out []registry
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		var r registry
+		if json.Unmarshal(b, &r) != nil || r.Pid <= 0 || r.SessionID == "" || r.Name == relayName {
+			continue
+		}
+		if pidRunning(r.Pid) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+var notWord = regexp.MustCompile(`[^A-Za-z0-9]`)
+
+// transcript finds the session's transcript: projects/<cwd, every other
+// character a dash>/<sessionId>.jsonl, or wherever else it is.
+func transcript(dir string, r registry) string {
+	p := filepath.Join(dir, "projects", notWord.ReplaceAllString(r.Cwd, "-"), r.SessionID+".jsonl")
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	hits, _ := filepath.Glob(filepath.Join(dir, "projects", "*", r.SessionID+".jsonl"))
+	if len(hits) > 0 {
+		return hits[0]
+	}
+	return ""
+}
+
+func readRange(path string, off, n int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	got, err := f.ReadAt(buf, off)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	return buf[:got], nil
+}
+
+func board(ctx context.Context, dir string, w *writer) int {
+	seen := map[string]int64{}
+	paths := map[string]string{}
+	for {
+		list := []entry{}
+		for _, r := range live(dir) {
+			if paths[r.SessionID] == "" {
+				paths[r.SessionID] = transcript(dir, r)
+			}
+			e := entry{Pid: r.Pid, Name: r.Name, Status: r.Status, Kind: r.Kind, Cwd: r.Cwd, SessionID: r.SessionID,
+				Version: r.Version, StartedAt: r.StartedAt, StatusAt: r.StatusAt}
+			if t := paths[r.SessionID]; t != "" {
+				if st, err := os.Stat(t); err == nil {
+					e.Size, e.MtimeMs = st.Size(), st.ModTime().UnixMilli()
+					if seen[r.SessionID] != st.Size() {
+						start := max(0, st.Size()-tailBytes)
+						if b, err := readRange(t, start, st.Size()-start); err == nil {
+							e.Tail = base64.StdEncoding.EncodeToString(b)
+							seen[r.SessionID] = st.Size()
+						}
+					}
+				}
+			}
+			list = append(list, e)
+		}
+		if !w.say(map[string]any{"t": "board", "sessions": list}) {
+			return 0
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(Interval):
+		}
+	}
+}
+
+func follow(ctx context.Context, dir, sid, from string, w *writer) int {
+	if !sessionID.MatchString(sid) || !offset.MatchString(from) {
+		w.say(map[string]string{"t": "error", "text": "bad request"})
+		return 2
+	}
+	t := ""
+	for _, r := range live(dir) {
+		if r.SessionID == sid {
+			t = transcript(dir, r)
+		}
+	}
+	st, err := os.Stat(t)
+	if t == "" || err != nil {
+		w.say(map[string]string{"t": "gone"})
+		return 0
+	}
+	off, _ := strconv.ParseInt(from, 10, 64)
+	if off < 0 || off > st.Size() {
+		off = max(0, st.Size()-backlog)
+	}
+	quiet := 0
+	for {
+		st, err := os.Stat(t)
+		if err != nil {
+			w.say(map[string]string{"t": "gone"})
+			return 0
+		}
+		switch size := st.Size(); {
+		case size < off:
+			w.say(map[string]string{"t": "reset"})
+			return 0
+		case size > off:
+			b, err := readRange(t, off, min(size-off, chunk))
+			if err != nil || len(b) == 0 {
+				break
+			}
+			if !w.say(map[string]any{"t": "bytes", "o": off, "b": base64.StdEncoding.EncodeToString(b)}) {
+				return 0
+			}
+			off += int64(len(b))
+			quiet = 0
+			continue
+		}
+		if quiet++; quiet >= 20 { // so a hub that hung up is noticed
+			if !w.say(map[string]string{"t": "ping"}) {
+				return 0
+			}
+			quiet = 0
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(Poll):
+		}
+	}
+}
+
+func send(ctx context.Context, dir string, getenv func(string) string, name64, mode string, stdin io.Reader, w *writer) int {
+	nb, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(name64, "="))
+	name := string(nb)
+	if err != nil || name == "" {
+		w.say(map[string]any{"ok": false, "said": "bad name"})
+		return 2
+	}
+	if mode != "bypass" && mode != "default" {
+		w.say(map[string]any{"ok": false, "said": "bad mode"})
+		return 2
+	}
+	var target *registry
+	for _, r := range live(dir) {
+		if r.Name == name {
+			target = &r
+			break
+		}
+	}
+	if target == nil {
+		w.say(map[string]any{"ok": false, "said": "no such session here"})
+		return 0
+	}
+	raw, _ := io.ReadAll(io.LimitReader(stdin, 4*maxMessage))
+	text := strings.TrimSpace(string(raw))
+	if text == "" || len([]rune(text)) > maxMessage {
+		w.say(map[string]any{"ok": false, "said": "empty or too long"})
+		return 2
+	}
+	body := marker + text
+
+	relay := filepath.Join(os.TempDir(), "tokenmaxr-walkie")
+	if home, err := paths.DefaultHome(); err == nil {
+		relay = filepath.Join(home, "walkie-relay")
+	}
+	if err := os.MkdirAll(relay, 0o700); err != nil {
+		w.say(map[string]any{"ok": false, "said": err.Error()})
+		return 1
+	}
+	flags := []string{"-p", "--name", relayName, "--model", "haiku", "--tools", "SendMessage", "--allowedTools", "SendMessage"}
+	if mode == "bypass" {
+		flags = append(flags, "--permission-mode", "bypassPermissions")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, claudePath(), flags...)
+	cmd.Dir = relay
+	cmd.Env = withoutVar(os.Environ(), "ANTHROPIC_API_KEY") // the machine's own Claude login
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(relayPrompt, name, body))
+	out, _ := cmd.CombinedOutput()
+	said := strings.TrimSpace(string(out))
+	ok := regexp.MustCompile(`(?i)\bsent\b`).MatchString(said)
+
+	delivered := false
+	if t := transcript(dir, *target); ok && t != "" {
+		needle := marker + plain.FindString(text)
+		if len(needle) > len(marker)+40 {
+			needle = needle[:len(marker)+40]
+		}
+		for i := 0; i < 8 && !delivered; i++ {
+			if st, err := os.Stat(t); err == nil {
+				start := max(0, st.Size()-64<<10)
+				if b, err := readRange(t, start, st.Size()-start); err == nil && strings.Contains(string(b), needle) {
+					delivered = true
+					break
+				}
+			}
+			time.Sleep(600 * time.Millisecond)
+		}
+	}
+	if len(said) > 400 {
+		said = said[:400]
+	}
+	w.say(map[string]any{"ok": ok, "delivered": delivered, "said": said})
+	return 0
+}
+
+func claudePath() string {
+	home, _ := os.UserHomeDir()
+	p := filepath.Join(home, ".local", "bin", "claude")
+	if runtime.GOOS == "windows" {
+		p += ".exe"
+	}
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	if p, err := exec.LookPath("claude"); err == nil {
+		return p
+	}
+	return p
+}
+
+func withoutVar(env []string, name string) []string {
+	out := env[:0:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(strings.ToUpper(kv), strings.ToUpper(name)+"=") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}

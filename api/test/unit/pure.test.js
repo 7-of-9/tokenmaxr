@@ -298,20 +298,27 @@ test('validation accepts good items and rejects bad ones individually', () => {
   assert.equal(k.value.source, 'cursor')
   assert.deepEqual([k.value.in, k.value.cacheW, k.value.cacheR, k.value.out], [300, 0, 0, 40])
   assert.ok(validatePrompt(prompt('v1', { provider: 'cursor', source: 'cursor' }), NOW).ok)
-  // Gemini CLI reports for google (v1.3).
+  // Gemini CLI and Antigravity both report for google.
   const g = validateUsage(geminiUsage('v1'), NOW)
   assert.ok(g.ok)
   assert.deepEqual([g.value.provider, g.value.source], ['google', 'gemini-cli'])
   assert.deepEqual([g.value.in, g.value.cacheW, g.value.cacheR, g.value.out, g.value.reasoning], [120, 0, 800, 60, 25])
   assert.ok(validateActivity(activity('v1', { provider: 'google', source: 'gemini-cli' }), NOW).ok)
   assert.ok(validatePrompt(prompt('v1', { provider: 'google', source: 'gemini-cli' }), NOW).ok)
+  const agy = validateUsage(geminiUsage('v1', { source: 'antigravity', model: 'gemini-4-neon-high' }), NOW)
+  assert.ok(agy.ok)
+  assert.deepEqual([agy.value.provider, agy.value.source], ['google', 'antigravity'])
+  assert.ok(validateActivity(activity('v1', { provider: 'google', source: 'antigravity' }), NOW).ok)
+  assert.ok(validatePrompt(prompt('v1', { provider: 'google', source: 'antigravity' }), NOW).ok)
   const bad = [
     usage('v2', { id: 'XYZ' }),
     usage('v2', { provider: 'openai' }),
     usage('v2', { source: 'cursor' }),
     cursorUsage('v2', { provider: 'anthropic' }),
     usage('v2', { source: 'gemini-cli' }),
+    usage('v2', { source: 'antigravity' }),
     geminiUsage('v2', { provider: 'anthropic' }),
+    geminiUsage('v2', { source: 'antigravity', provider: 'anthropic' }),
     geminiUsage('v2', { source: 'gemini' }),
     usage('v2', { source: 'nope' }),
     usage('v2', { ts: 'yesterday' }),

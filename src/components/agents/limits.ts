@@ -65,6 +65,7 @@ export const TOOL_LABEL: Record<string, string> = {
   'grok-cli': 'Grok',
   cursor: 'Cursor',
   'gemini-cli': 'Gemini',
+  antigravity: 'Antigravity',
 }
 
 const PROVIDER_ORDER: Provider[] = ['anthropic', 'openai', 'xai', 'cursor', 'google']
@@ -128,6 +129,11 @@ export interface ApiCredit {
    * known (status "console-signed-out", collector 0.4.49): the page offers the Console sign-in (consoleLink).
    */
   consoleSignedOut: boolean
+  /**
+   * The machine whose Chrome is signed in to the Console and said what is left (the "left" row's detail, collector
+   * 0.4.59); "" for the monthly amount or an older collector's reading.
+   */
+  machine: string
   /**
    * What is left as the Console says it (scope "left", collector 0.4.49; owner direction 2026-12-06: "I want to know
    * how much is left"): the plan's monthly amount and its next grant, when known.
@@ -237,7 +243,12 @@ function time(iso?: string | null): number | null {
  * names, so its readings are left alone.
  */
 const WEEK_MS = 7 * 86_400_000
-const WINDOW_MS: Record<string, number> = { 'claude-code|session': 5 * 3_600_000, 'claude-code|week': WEEK_MS }
+const WINDOW_MS: Record<string, number> = {
+  'claude-code|session': 5 * 3_600_000,
+  'claude-code|week': WEEK_MS,
+  'antigravity|session': 5 * 3_600_000,
+  'antigravity|week': WEEK_MS,
+}
 
 function toMeter(row: LimitRow, now: number): Meter {
   const used = typeof row.usedPercent === 'number' && Number.isFinite(row.usedPercent) && row.usedPercent >= 0 && row.usedPercent <= 100 ? row.usedPercent : null
@@ -580,6 +591,7 @@ function creditOf(row: LimitRow | undefined, now: number): ApiCredit | undefined
     observedAt: time(row.observedAt) ?? 0,
     monthly: row.scope === 'monthly',
     consoleSignedOut: row.scope === 'monthly' && row.status === 'console-signed-out',
+    machine: row.scope === 'left' ? (row.detail || '').trim() : '',
   }
 }
 
@@ -919,7 +931,7 @@ export function mockLimits(now: number): LimitRow[] {
     row({ id: 'm26', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', label: 'owner@example.com', plan: 'Max (20x)', count: 0, status: 'ok', observedAt: at(-50 * MIN) }),
     row({ id: 'm27', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'reader', detail: 'MacBook', label: 'work@example.org', name: 'Example Org', count: 0, status: 'signed-out', observedAt: at(-30 * MIN) }),
     // The plan's API credit: what the Console says is left, beside the month's amount from claude.ai (collector 0.4.49).
-    row({ id: 'm20', provider: 'anthropic', source: 'claude-code', window: 'credit', scope: 'left', label: 'owner@example.com', plan: 'Max (20x)', remaining: 8412, total: 20000, currency: 'USD', resetsAt: at(9 * D), status: undefined }),
+    row({ id: 'm20', provider: 'anthropic', source: 'claude-code', window: 'credit', scope: 'left', detail: 'Studio PC', label: 'owner@example.com', plan: 'Max (20x)', remaining: 8412, total: 20000, currency: 'USD', resetsAt: at(9 * D), status: undefined }),
     row({ id: 'm32', provider: 'anthropic', source: 'claude-code', window: 'credit', scope: 'monthly', label: 'owner@example.com', plan: 'Max (20x)', remaining: 20000, total: 20000, currency: 'USD', resetsAt: at(9 * D), status: undefined, observedAt: at(-20 * MIN) }),
     row({ id: 'm21', provider: 'anthropic', source: 'claude-code', window: 'resets', scope: 'Weekly', label: 'work@example.org', name: 'Example Org', count: 2, resetsAt: at(20 * H), status: undefined }),
     row({ id: 'm22', provider: 'openai', source: 'codex', window: 'resets', detail: 'Full reset', label: 'owner@example.com', plan: 'Pro', count: 2, resetsAt: at(9 * D + 15 * H), status: undefined }),

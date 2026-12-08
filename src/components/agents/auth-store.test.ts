@@ -79,6 +79,8 @@ const signedIn = () => Response.json({ clientPrincipal: principal })
   const location = { pathname: '/collector/link', search: '?port=51234&state=example_state_1234', hash: '#status' }
   const urls = authUrls(location)
   assert.equal(new URL(urls.signIn, 'http://localhost:5173').origin, 'http://localhost:5173')
+  assert.equal(new URL(urls.signInMicrosoft, 'https://d0m1.com').pathname, '/.auth/login/aad')
+  assert.equal(new URL(urls.signInMicrosoft, 'https://d0m1.com').searchParams.get('post_login_redirect_uri'), location.pathname + location.search + location.hash)
   assert.equal(new URL(urls.signIn, 'https://d0m1.com').searchParams.get('post_login_redirect_uri'), location.pathname + location.search + location.hash)
   assert.equal(new URL(urls.signOut, 'http://localhost:5173').searchParams.get('post_logout_redirect_uri'), location.pathname + location.search + location.hash)
   assert.match(authUrls({ pathname: '//evil.example', search: '', hash: '' }).signIn, /%2Ftokens$/)

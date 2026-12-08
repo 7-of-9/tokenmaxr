@@ -39,6 +39,7 @@ func Collect(env *sources.Env) []model.LimitSnapshot {
 	out = append(out, claudeSiteResets(env, claude, login)...)
 	out = append(out, codexLimits(env)...)
 	out = append(out, grokLimits(env)...)
+	out = append(out, antigravityLimits(env)...)
 	out = append(out, accountQuotas(env)...)
 	return applyAccounts(env, out, login)
 }

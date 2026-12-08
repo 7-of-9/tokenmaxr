@@ -106,8 +106,9 @@ func Bin(home string) string     { return filepath.Join(home, "bin") }
 // Quota holds fresh quota meters fetched through the installed clients
 // (internal/accountusage/quota.go); QuotaWork is the neutral working
 // directory those clients run in.
-func Quota(home string) string      { return filepath.Join(home, "quota") }
-func CodexQuota(home string) string { return filepath.Join(Quota(home), "codex-rate-limits.jsonl") }
+func Quota(home string) string            { return filepath.Join(home, "quota") }
+func CodexQuota(home string) string       { return filepath.Join(Quota(home), "codex-rate-limits.jsonl") }
+func AntigravityQuota(home string) string { return filepath.Join(Quota(home), "antigravity-usage.json") }
 
 // ClaudeQuota is the collector's own Claude Code usage reading
 // (accountusage.ClaudeReading).
