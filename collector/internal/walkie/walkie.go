@@ -20,6 +20,12 @@
 //	                        only tool is SendMessage. <mode> is bypass or
 //	                        default, the target's permission class (Claude
 //	                        Code holds a message across classes for approval).
+//	key <name> <key> [<window> <tab>]
+//	                        press one key in the terminal of the live session
+//	                        <name> (base64url), as the owner would at it:
+//	                        escape (Claude Code's interrupt), enter, up or
+//	                        down (its prompts' choices). On a Mac the hub
+//	                        says which Ghostty window and tab it means.
 package walkie
 
 import (
@@ -125,6 +131,8 @@ func Main(ctx context.Context, args []string, getenv func(string) string, stdin 
 		return follow(ctx, dir, arg(1), arg(2), w)
 	case "send":
 		return send(ctx, dir, getenv, arg(1), arg(2), stdin, w)
+	case "key":
+		return key(ctx, dir, arg(1), arg(2), arg(3), arg(4), w)
 	case "tabs": // what this desktop's terminal shows, read here (a check, run in the desktop session)
 		tabs, err := localTabs(ctx)
 		msg := map[string]any{"t": "tabs", "tabs": tabs}
@@ -134,7 +142,7 @@ func Main(ctx context.Context, args []string, getenv func(string) string, stdin 
 		w.say(msg)
 		return 0
 	}
-	w.say(map[string]string{"t": "error", "text": "walkie: board, follow, send or tabs only"})
+	w.say(map[string]string{"t": "error", "text": "walkie: board, follow, send, key or tabs only"})
 	return 2
 }
 
@@ -350,6 +358,43 @@ func send(ctx context.Context, dir string, getenv func(string) string, name64, m
 	var r Result
 	if !askDesktop(desktopReq{Op: "send", Name: name, Mode: mode, Text: text}, &r, 3*time.Minute) {
 		r = Relay(ctx, dir, name, mode, text)
+	}
+	w.say(r)
+	return 0
+}
+
+// key presses one key in a live session's terminal (owner direction 9-Dec-2026:
+// "i can't press esc on the phone to cancel the remote agent's work").
+func key(ctx context.Context, dir, name64, k, window, index string, w *writer) int {
+	nb, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(name64, "="))
+	name := string(nb)
+	if err != nil || name == "" || !Keys[k] {
+		w.say(map[string]any{"ok": false, "said": "bad name or key"})
+		return 2
+	}
+	var target *registry
+	for _, r := range live(dir) {
+		if r.Name == name {
+			target = &r
+			break
+		}
+	}
+	if target == nil {
+		w.say(map[string]any{"ok": false, "said": "no such session here"})
+		return 0
+	}
+	n, _ := strconv.Atoi(index)
+	req := desktopReq{Op: "key", Name: name, Key: k, Window: window, Index: n, Pid: target.Pid, Dir: target.Cwd}
+	var r Result
+	if !askDesktop(req, &r, 15*time.Second) {
+		if err := PressKey(ctx, req); err != nil {
+			r = Result{Said: err.Error()}
+			if runtime.GOOS == "windows" {
+				r.Said = "the tokenmaxr app on that desktop did not answer (it presses the key): is it running?"
+			}
+		} else {
+			r = Result{OK: true, Delivered: true}
+		}
 	}
 	w.say(r)
 	return 0

@@ -4,6 +4,7 @@ package walkie
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -16,3 +17,8 @@ func ServeDesktop(ctx context.Context, home string, logf func(string, ...any)) {
 func askDesktop(req desktopReq, out any, timeout time.Duration) bool { return false }
 
 func localTabs(ctx context.Context) ([]Tab, error) { return []Tab{}, nil }
+
+// PressKey has no terminal to press a key in here.
+func PressKey(ctx context.Context, req desktopReq) error {
+	return errors.New("walkie can't press keys on this machine yet")
+}

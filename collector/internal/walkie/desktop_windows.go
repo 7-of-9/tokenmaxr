@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -44,7 +45,7 @@ func ServeDesktop(ctx context.Context, home string, logf func(string, ...any)) {
 	h := &uiaHelper{logf: logf}
 	defer h.stop()
 	var last time.Time
-	t := time.NewTicker(2 * time.Second)
+	t := time.NewTicker(400 * time.Millisecond)
 	defer t.Stop()
 	for {
 		select {
@@ -52,6 +53,7 @@ func ServeDesktop(ctx context.Context, home string, logf func(string, ...any)) {
 			return
 		case <-t.C:
 		}
+		serveKeys(ctx, home, logf)
 		st, err := os.Stat(filepath.Join(home, tabsWant))
 		if err != nil || time.Since(st.ModTime()) > wantFresh {
 			if time.Since(last) > 2*time.Minute {
@@ -79,11 +81,14 @@ func ServeDesktop(ctx context.Context, home string, logf func(string, ...any)) {
 // askDesktop answers "tabs" from the app's last read (and asks it to keep
 // reading); the relay ("send") runs in the SSH login itself.
 func askDesktop(req desktopReq, out any, timeout time.Duration) bool {
-	if req.Op != "tabs" {
-		return false
-	}
 	home, err := paths.DefaultHome()
 	if err != nil {
+		return false
+	}
+	if req.Op == "key" {
+		return askKey(home, req, out, timeout)
+	}
+	if req.Op != "tabs" {
 		return false
 	}
 	want := filepath.Join(home, tabsWant)
@@ -310,5 +315,105 @@ func (h *uiaHelper) scan(ctx context.Context) ([]uiaWindow, error) {
 		return nil, errors.New("the UI Automation helper did not answer")
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+}
+
+// PressKey presses req.Key in the session's console: it joins the console the
+// Claude Code process reads from (Windows Terminal's hidden one for that tab)
+// and writes the key press into its input, as the keyboard would. No window is
+// needed, so an SSH login can do it.
+func PressKey(ctx context.Context, req desktopReq) error {
+	type k struct {
+		vk, ch uint16
+		flags  uint32
+	}
+	const enhanced = 0x0100
+	keys := map[string]k{"escape": {0x1B, 0x1B, 0}, "enter": {0x0D, 0x0D, 0}, "up": {0x26, 0, enhanced}, "down": {0x28, 0, enhanced}}
+	key, ok := keys[req.Key]
+	if !ok || !Keys[req.Key] {
+		return errors.New("not a key walkie presses")
+	}
+	if req.Pid <= 0 {
+		return errors.New("no process for that session")
+	}
+	k32 := windows.NewLazySystemDLL("kernel32.dll")
+	free, attach, write := k32.NewProc("FreeConsole"), k32.NewProc("AttachConsole"), k32.NewProc("WriteConsoleInputW")
+	consoleMu.Lock()
+	defer consoleMu.Unlock()
+	free.Call()
+	if r, _, e := attach.Call(uintptr(req.Pid)); r == 0 {
+		return errors.New("can't reach that session's console: " + e.Error())
+	}
+	defer free.Call()
+	name, _ := windows.UTF16PtrFromString("CONIN$")
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		return errors.New("can't open that session's console input: " + err.Error())
+	}
+	defer windows.CloseHandle(h)
+	// INPUT_RECORD holding a KEY_EVENT_RECORD
+	type rec struct {
+		eventType uint16
+		_         uint16
+		down      int32
+		repeat    uint16
+		vk        uint16
+		scan      uint16
+		ch        uint16
+		ctrl      uint32
+	}
+	recs := [2]rec{{eventType: 1, down: 1, repeat: 1, vk: key.vk, ch: key.ch, ctrl: key.flags}, {eventType: 1, down: 0, repeat: 1, vk: key.vk, ch: key.ch, ctrl: key.flags}}
+	var n uint32
+	if r, _, e := write.Call(uintptr(h), uintptr(unsafe.Pointer(&recs[0])), 2, uintptr(unsafe.Pointer(&n))); r == 0 || n != 2 {
+		return errors.New("the key was not taken: " + e.Error())
+	}
+	return nil
+}
+
+var consoleMu sync.Mutex
+
+// A key press must come from the owner's desktop session (an SSH login is
+// refused the console: "Access is denied", dragon-reborn 9-Dec-2026). So
+// `tokenmaxr walkie key` leaves the request as walkie-key-<id>.req in
+// tokenmaxr's folder, the app presses the key and leaves walkie-key-<id>.res.
+const keyReqFresh = 20 * time.Second
+
+func askKey(home string, req desktopReq, out any, timeout time.Duration) bool {
+	id := strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + strconv.Itoa(os.Getpid())
+	reqP, resP := filepath.Join(home, "walkie-key-"+id+".req"), filepath.Join(home, "walkie-key-"+id+".res")
+	b, _ := json.Marshal(req)
+	if os.WriteFile(reqP+".tmp", b, 0o600) != nil || os.Rename(reqP+".tmp", reqP) != nil {
+		return false
+	}
+	defer os.Remove(reqP)
+	defer os.Remove(resP)
+	for end := time.Now().Add(timeout); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if b, err := os.ReadFile(resP); err == nil && json.Unmarshal(b, out) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func serveKeys(ctx context.Context, home string, logf func(string, ...any)) {
+	reqs, _ := filepath.Glob(filepath.Join(home, "walkie-key-*.req"))
+	for _, p := range reqs {
+		st, err := os.Stat(p)
+		b, rerr := os.ReadFile(p)
+		_ = os.Remove(p)
+		var req desktopReq
+		if err != nil || rerr != nil || time.Since(st.ModTime()) > keyReqFresh || json.Unmarshal(b, &req) != nil || req.Op != "key" {
+			continue
+		}
+		r := Result{OK: true, Delivered: true}
+		if err := PressKey(ctx, req); err != nil {
+			r = Result{Said: err.Error()}
+		}
+		logf("walkie: key %s to %q: %s", req.Key, req.Name, r.Said)
+		out, _ := json.Marshal(r)
+		resP := strings.TrimSuffix(p, ".req") + ".res"
+		if os.WriteFile(resP+".tmp", out, 0o600) == nil {
+			_ = os.Rename(resP+".tmp", resP)
+		}
 	}
 }

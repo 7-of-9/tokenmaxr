@@ -12,11 +12,21 @@ import (
 // Mac (desktop_darwin.go), Windows Terminal's on Windows (desktop_windows.go).
 
 type desktopReq struct {
-	Op   string `json:"op"` // send | tabs
-	Name string `json:"name,omitempty"`
-	Mode string `json:"mode,omitempty"`
-	Text string `json:"text,omitempty"`
+	Op     string `json:"op"` // send | tabs | key
+	Name   string `json:"name,omitempty"`
+	Mode   string `json:"mode,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Key    string `json:"key,omitempty"`    // key: one of Keys
+	Window string `json:"window,omitempty"` // key, Ghostty: the tab's window
+	Index  int    `json:"index,omitempty"`  // key, Ghostty: the tab's place in it
+	Pid    int    `json:"pid,omitempty"`    // key: the session's process
+	Dir    string `json:"dir,omitempty"`    // key: the session's folder
 }
+
+// Keys are the keys walkie may press in a session's terminal: Claude Code's
+// interrupt, and what moves through and answers its prompts. Nothing that
+// types text.
+var Keys = map[string]bool{"escape": true, "enter": true, "up": true, "down": true}
 
 // Tab is one terminal tab.
 type Tab struct {
