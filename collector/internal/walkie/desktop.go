@@ -12,7 +12,7 @@ import (
 // Mac (desktop_darwin.go), Windows Terminal's on Windows (desktop_windows.go).
 
 type desktopReq struct {
-	Op     string `json:"op"` // send | tabs | key
+	Op     string `json:"op"` // send | tabs | key | type
 	Name   string `json:"name,omitempty"`
 	Mode   string `json:"mode,omitempty"`
 	Text   string `json:"text,omitempty"`

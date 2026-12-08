@@ -22,3 +22,8 @@ func localTabs(ctx context.Context) ([]Tab, error) { return []Tab{}, nil }
 func PressKey(ctx context.Context, req desktopReq) error {
 	return errors.New("walkie can't press keys on this machine yet")
 }
+
+// TypeText is a Mac's Ghostty only for now: elsewhere the message goes by the relay.
+func TypeText(ctx context.Context, req desktopReq) error {
+	return errors.New("walkie types into a terminal only on a Mac for now")
+}

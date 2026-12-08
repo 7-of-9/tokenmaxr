@@ -67,6 +67,13 @@ func serveDesktop(ctx context.Context, c net.Conn, logf func(string, ...any)) {
 		}
 		logf("walkie: key %s to %q: %s", req.Key, req.Name, r.Said)
 		out = r
+	case "type":
+		r := Result{OK: true, Delivered: true}
+		if err := TypeText(ctx, req); err != nil {
+			r = Result{Said: err.Error()}
+		}
+		logf("walkie: typed to %q: %s", req.Name, r.Said)
+		out = r
 	case "tabs":
 		out = map[string]any{"tabs": ghosttyTabs(ctx)}
 	default:
@@ -184,6 +191,50 @@ func PressKey(ctx context.Context, req desktopReq) error {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(cctx, "/usr/bin/osascript", "-e", ghosttyKeyScript, req.Window, strconv.Itoa(req.Index), req.Dir, k, req.Name).CombinedOutput()
+	said := strings.TrimSpace(string(out))
+	if err != nil {
+		return errors.New("Ghostty: " + clipText(said, 200))
+	}
+	if said != "ok" {
+		return errors.New(said)
+	}
+	return nil
+}
+
+// The same check as for a key, then the text goes in as a paste (so a line
+// break in it is not an enter) and enter sends it.
+const ghosttyTypeScript = `on run argv
+	set wid to item 1 of argv
+	set n to (item 2 of argv) as integer
+	set dir to item 3 of argv
+	set nm to item 4 of argv
+	set msg to item 5 of argv
+	if application "Ghostty" is not running then return "Ghostty is not running"
+	tell application "Ghostty"
+		repeat with w in windows
+			if (id of w) is wid then
+				if (count of tabs of w) < n then return "that tab is gone"
+				set term to focused terminal of (tab n of w)
+				if (working directory of term) is not dir and (nm is "" or (name of term) does not contain nm) then return "that tab has moved: look again"
+				input text msg to term
+				delay 0.25
+				send key "enter" to term
+				return "ok"
+			end if
+		end repeat
+	end tell
+	return "that window is gone"
+end run`
+
+// TypeText types req.Text into the session's Ghostty terminal and presses
+// enter. It works only in the owner's desktop session.
+func TypeText(ctx context.Context, req desktopReq) error {
+	if req.Window == "" || req.Index < 1 {
+		return errors.New("walkie does not know which terminal tab this session is in")
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "/usr/bin/osascript", "-e", ghosttyTypeScript, req.Window, strconv.Itoa(req.Index), req.Dir, req.Name, req.Text).CombinedOutput()
 	said := strings.TrimSpace(string(out))
 	if err != nil {
 		return errors.New("Ghostty: " + clipText(said, 200))

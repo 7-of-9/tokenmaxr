@@ -417,3 +417,8 @@ func serveKeys(ctx context.Context, home string, logf func(string, ...any)) {
 		}
 	}
 }
+
+// TypeText is a Mac's Ghostty only for now: elsewhere the message goes by the relay.
+func TypeText(ctx context.Context, req desktopReq) error {
+	return errors.New("walkie types into a terminal only on a Mac for now")
+}

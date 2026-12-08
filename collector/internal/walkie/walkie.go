@@ -20,6 +20,10 @@
 //	                        only tool is SendMessage. <mode> is bypass or
 //	                        default, the target's permission class (Claude
 //	                        Code holds a message across classes for approval).
+//	type <name> <window> <tab>
+//	                        type the text on stdin into the terminal of the
+//	                        live session <name> (base64url) and press enter,
+//	                        as the owner would at it (a Mac's Ghostty only).
 //	key <name> <key> [<window> <tab>]
 //	                        press one key in the terminal of the live session
 //	                        <name> (base64url), as the owner would at it:
@@ -132,6 +136,8 @@ func Main(ctx context.Context, args []string, getenv func(string) string, stdin 
 		return follow(ctx, dir, arg(1), arg(2), w)
 	case "send":
 		return send(ctx, dir, getenv, arg(1), arg(2), stdin, w)
+	case "type":
+		return typeText(ctx, dir, arg(1), arg(2), arg(3), stdin, w)
 	case "key":
 		return key(ctx, dir, arg(1), arg(2), arg(3), arg(4), w)
 	case "tabs": // what this desktop's terminal shows, read here (a check, run in the desktop session)
@@ -143,7 +149,7 @@ func Main(ctx context.Context, args []string, getenv func(string) string, stdin 
 		w.say(msg)
 		return 0
 	}
-	w.say(map[string]string{"t": "error", "text": "walkie: board, follow, send, key or tabs only"})
+	w.say(map[string]string{"t": "error", "text": "walkie: board, follow, send, type, key or tabs only"})
 	return 2
 }
 
@@ -359,6 +365,48 @@ func send(ctx context.Context, dir string, getenv func(string) string, name64, m
 	var r Result
 	if !askDesktop(desktopReq{Op: "send", Name: name, Mode: mode, Text: text}, &r, 3*time.Minute) {
 		r = Relay(ctx, dir, name, mode, text)
+	}
+	w.say(r)
+	return 0
+}
+
+// typeText types a message into a live session's terminal and presses enter
+// (owner direction 9-Dec-2026, choosing it over the relay: it arrives at once,
+// as his own prompt, and Claude Code queues it itself while it works). Never
+// into a suspended session: the shell on top of it would run the words.
+func typeText(ctx context.Context, dir, name64, window, index string, stdin io.Reader, w *writer) int {
+	nb, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(name64, "="))
+	name := string(nb)
+	if err != nil || name == "" {
+		w.say(map[string]any{"ok": false, "said": "bad name"})
+		return 2
+	}
+	var target *registry
+	for _, r := range live(dir) {
+		if r.Name == name {
+			target = &r
+			break
+		}
+	}
+	if target == nil || stopped([]int{target.Pid})[target.Pid] {
+		w.say(map[string]any{"ok": false, "said": "no such session here, or it is suspended"})
+		return 0
+	}
+	raw, _ := io.ReadAll(io.LimitReader(stdin, 4*maxMessage))
+	text := strings.TrimSpace(string(raw))
+	if text == "" || len([]rune(text)) > maxMessage {
+		w.say(map[string]any{"ok": false, "said": "empty or too long"})
+		return 2
+	}
+	n, _ := strconv.Atoi(index)
+	req := desktopReq{Op: "type", Name: name, Text: text, Window: window, Index: n, Pid: target.Pid, Dir: target.Cwd}
+	var r Result
+	if !askDesktop(req, &r, 20*time.Second) {
+		if err := TypeText(ctx, req); err != nil {
+			r = Result{Said: err.Error()}
+		} else {
+			r = Result{OK: true, Delivered: true}
+		}
 	}
 	w.say(r)
 	return 0
