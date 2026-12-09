@@ -25,6 +25,10 @@
 //	                        live session <name> (base64url) and press enter,
 //	                        as the owner would at it (a Mac's Ghostty tab,
 //	                        named by the hub; on Windows its console).
+//	put <ext>               keep the picture on stdin (base64; png, jpg, gif or
+//	                        webp, checked by its first bytes) in tokenmaxr's
+//	                        home and say its path, for a message that names
+//	                        it. Pictures older than a week are removed.
 //	key <name> <key> [<window> <tab>]
 //	                        press one key in the terminal of the live session
 //	                        <name> (base64url), as the owner would at it:
@@ -139,6 +143,8 @@ func Main(ctx context.Context, args []string, getenv func(string) string, stdin 
 		return send(ctx, dir, getenv, arg(1), arg(2), stdin, w)
 	case "type":
 		return typeText(ctx, dir, arg(1), arg(2), arg(3), stdin, w)
+	case "put":
+		return put(arg(1), stdin, w)
 	case "key":
 		return key(ctx, dir, arg(1), arg(2), arg(3), arg(4), w)
 	case "tabs": // what this desktop's terminal shows, read here (a check, run in the desktop session)
@@ -150,7 +156,7 @@ func Main(ctx context.Context, args []string, getenv func(string) string, stdin 
 		w.say(msg)
 		return 0
 	}
-	w.say(map[string]string{"t": "error", "text": "walkie: board, follow, send, type, key or tabs only"})
+	w.say(map[string]string{"t": "error", "text": "walkie: board, follow, send, type, put, key or tabs only"})
 	return 2
 }
 
@@ -450,6 +456,46 @@ func typedArrived(path string, from int64, text string) bool {
 		time.Sleep(500 * time.Millisecond)
 	}
 	return false
+}
+
+// put keeps a picture the owner pasted on his phone (owner direction
+// 9-Dec-2026: "give me a way to paste screenshots") where the session can read
+// it, and says the path. Only a picture: the bytes must start as one.
+func put(ext string, stdin io.Reader, w *writer) int {
+	const maxPicture = 12 << 20
+	raw, _ := io.ReadAll(io.LimitReader(stdin, maxPicture*4/3+1024))
+	b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(raw)), ""))
+	kinds := map[string]string{"png": "\x89PNG", "jpg": "\xff\xd8\xff", "gif": "GIF8", "webp": "RIFF"}
+	magic, known := kinds[ext]
+	if err != nil || !known || len(b) < 16 || len(b) > maxPicture || !strings.HasPrefix(string(b[:8]), magic) {
+		w.say(map[string]any{"ok": false, "said": "not a picture walkie takes (png, jpg, gif or webp, to 12 MB)"})
+		return 2
+	}
+	home, err := paths.DefaultHome()
+	if err != nil {
+		w.say(map[string]any{"ok": false, "said": err.Error()})
+		return 0
+	}
+	dir := filepath.Join(home, "walkie-pictures")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		w.say(map[string]any{"ok": false, "said": err.Error()})
+		return 0
+	}
+	if old, err := os.ReadDir(dir); err == nil {
+		for _, e := range old {
+			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 7*24*time.Hour {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	now := time.Now()
+	p := filepath.Join(dir, fmt.Sprintf("phone-%s-%03d.%s", now.Format("20060102-150405"), now.Nanosecond()/1e6, ext))
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		w.say(map[string]any{"ok": false, "said": err.Error()})
+		return 0
+	}
+	w.say(map[string]any{"ok": true, "path": p})
+	return 0
 }
 
 // key presses one key in a live session's terminal (owner direction 9-Dec-2026:
