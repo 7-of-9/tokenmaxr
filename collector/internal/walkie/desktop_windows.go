@@ -128,6 +128,11 @@ func windowsTabs(ctx context.Context, h *uiaHelper) ([]Tab, error) {
 	for _, r := range live(claudeDir(os.Getenv)) {
 		pids = append(pids, r.Pid)
 	}
+	for _, c := range agyLive(agyHome(os.Getenv)) { // Antigravity's, so their tabs are paired too
+		if c.Pid > 0 {
+			pids = append(pids, c.Pid)
+		}
+	}
 	return wtTabs(wins, shells, parent, pids), nil
 }
 

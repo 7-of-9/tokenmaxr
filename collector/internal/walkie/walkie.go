@@ -8,7 +8,8 @@
 //
 // so it gets no shell, no files and no forwarding. It names one of three
 // requests in SSH_ORIGINAL_COMMAND (run by hand, the arguments instead), all
-// about this account's Claude Code sessions:
+// about this account's Claude Code sessions (and its open Antigravity agy
+// conversations, drawn as sessions: agy.go):
 //
 //	board                   every 8 s, one JSON line: the live sessions, with
 //	                        the end of each transcript that has grown
@@ -235,6 +236,7 @@ func readRange(path string, off, n int64) ([]byte, error) {
 func board(ctx context.Context, dir string, w *writer) int {
 	seen := map[string]int64{}
 	paths := map[string]string{}
+	agy := &agyBoard{home: agyHome(os.Getenv)}
 	for {
 		list := []entry{}
 		rs := live(dir)
@@ -265,6 +267,7 @@ func board(ctx context.Context, dir string, w *writer) int {
 			}
 			list = append(list, e)
 		}
+		list = append(list, agy.entries()...) // Antigravity's open conversations, drawn as sessions
 		msg := map[string]any{"t": "board", "sessions": list}
 		var tr struct {
 			Tabs []Tab `json:"tabs"`
@@ -292,6 +295,11 @@ func follow(ctx context.Context, dir, sid, from string, w *writer) int {
 	for _, r := range live(dir) {
 		if r.SessionID == sid {
 			t = transcript(dir, r)
+		}
+	}
+	if t == "" {
+		if ok, code := agyFollow(ctx, agyHome(os.Getenv), sid, w); ok {
+			return code
 		}
 	}
 	st, err := os.Stat(t)
@@ -395,6 +403,14 @@ func typeText(ctx context.Context, dir, name64, window, index string, stdin io.R
 			break
 		}
 	}
+	var agyR *agyRender
+	if target == nil {
+		if c := agyTarget(agyHome(os.Getenv), name); c != nil && c.Pid > 0 {
+			target = &registry{Pid: c.Pid, Cwd: c.Cwd, Name: name}
+			agyR = newAgyRender(*c)
+			_, _ = agyR.update()
+		}
+	}
 	if target == nil || stopped([]int{target.Pid})[target.Pid] {
 		w.say(map[string]any{"ok": false, "said": "no such session here, or it is suspended"})
 		return 0
@@ -407,17 +423,26 @@ func typeText(ctx context.Context, dir, name64, window, index string, stdin io.R
 	}
 	n, _ := strconv.Atoi(index)
 	req := desktopReq{Op: "type", Name: name, Text: text, Window: window, Index: n, Pid: target.Pid, Dir: target.Cwd}
-	path := transcript(dir, *target)
+	path := ""
 	var before int64
-	if st, err := os.Stat(path); err == nil {
-		before = st.Size()
+	if agyR != nil {
+		before = int64(len(agyR.text()))
+	} else {
+		path = transcript(dir, *target)
+		if st, err := os.Stat(path); err == nil {
+			before = st.Size()
+		}
 	}
 	var r Result
 	defer func() {
 		// Typed is not yet arrived (one message of six went nowhere on dragon-reborn, 9-Dec-2026): it has arrived
 		// when the transcript shows it, as a prompt or in Claude Code's queue. Otherwise walkie says it can't confirm.
 		if r.OK {
-			r.Delivered = typedArrived(path, before, text)
+			if agyR != nil {
+				r.Delivered = agyArrived(agyR, int(before), text)
+			} else {
+				r.Delivered = typedArrived(path, before, text)
+			}
 			if !r.Delivered {
 				r.Said = "typed, but it has not shown in the session yet"
 			}
@@ -512,6 +537,11 @@ func key(ctx context.Context, dir, name64, k, window, index string, w *writer) i
 		if r.Name == name {
 			target = &r
 			break
+		}
+	}
+	if target == nil {
+		if c := agyTarget(agyHome(os.Getenv), name); c != nil && c.Pid > 0 {
+			target = &registry{Pid: c.Pid, Cwd: c.Cwd, Name: name}
 		}
 	}
 	if target == nil {

@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link } from 'react-router-dom'
 import LoadingIndicator from '../LoadingIndicator'
-import { money, resetCount, signInLink, consoleLink, activityKey, activityReading, type AccountActivity, type HeldResets, accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, scopedWeekMeters, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
+import { money, resetCount, activityKey, activityReading, type AccountActivity, type HeldResets, accountName, accountTrackingKey, ago, availablePercent, buildAccounts, initializeTracking, LimitsDenied, parsePlanOverrides, parseTracking, resetClock, resetSeverity, severityColor, scopedWeekMeters, sortByAvailability, trackedChoice, weeklyMeter, type Account, type AccountTracking, type LimitRow, type Meter } from './limits'
 import TokensShell from './TokensShell'
 import AuthGate from './AuthGate'
 import { LOCAL_PREFS, useTokensSite, type SitePrefs } from './site'
@@ -297,7 +297,11 @@ const RESET_PAGE: Partial<Record<Account['provider'], { url: string; site: strin
 const READ_AT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
 /** Only the Windows collector registers its tokenmaxr: link so far; elsewhere the note gives the command instead. */
-const SIGN_IN_LINKS = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)
+// The sign-in buttons open the sign-in page itself in a new tab (owner direction 10-Dec-2026: "when I click them I want
+// to actually be taken in a new tab to the sign-in window"), on every computer. Since collector 0.4.59 the collector's
+// own tokenmaxr:// links (signInLink, consoleLink) did only this, in Chrome, and only where Windows handed them over.
+const WEB_SIGN_IN = 'https://claude.ai/login'
+const CONSOLE_SIGN_IN = 'https://platform.claude.com/login'
 
 /**
  * Who reads a Claude account's limit resets from claude.ai, as a button beside the reset button when nobody does,
@@ -337,12 +341,8 @@ function ReaderNote({ account }: { account: Account }) {
   // stands goes in the note.
   const tone = warn ? ' is-warn' : ''
   const where = `Sign in to claude.ai as ${who} in Chrome on any computer running tokenmaxr (0.4.59 or later, its remote debugging on): one sign-in on any machine counts.`
-  if (!SIGN_IN_LINKS) {
-    const tip = `${why} ${where}`
-    return <span className={`limits-reader${tone}`} title={tip} role="note" aria-label={tip}>sign in web</span>
-  }
-  const tip = `${why} Click to open claude.ai's sign-in in Chrome on this computer (tokenmaxr asks Chrome; Chrome asks before it opens tokenmaxr). ${where}`
-  return <a className={`limits-reader is-link${tone}`} href={signInLink(account)} title={tip} aria-label={tip}>sign in web</a>
+  const tip = `${why} Click to open claude.ai's sign-in in a new tab. ${where}`
+  return <a className={`limits-reader is-link${tone}`} href={WEB_SIGN_IN} target="_blank" rel="noopener noreferrer" title={tip} aria-label={tip}>sign in web</a>
 }
 
 /** Where and when claude.ai was read for an account: "STUDIO 5 Dec, 07:36, MINI 5 Dec, 07:10". */
@@ -474,12 +474,8 @@ function CreditTag({ account }: { account: Account }) {
 function ConsoleSignIn({ account, why }: { account: Account; why: string }) {
   const who = account.email || 'this account'
   const where = `Sign in to the Console as ${who} in Chrome on any computer running tokenmaxr (0.4.59 or later, its remote debugging on): what is left then shows here within minutes.`
-  if (!SIGN_IN_LINKS || !account.acct) {
-    const tip = `${why} ${where}`
-    return <span className="limits-reader" title={tip} role="note" aria-label={tip}>sign in console</span>
-  }
-  const tip = `${why} Click to open the Console's sign-in in Chrome on this computer (Chrome asks before it opens tokenmaxr). ${where}`
-  return <a className="limits-reader is-link" href={consoleLink(account)} title={tip} aria-label={tip}>sign in console</a>
+  const tip = `${why} Click to open the Console's sign-in in a new tab. ${where}`
+  return <a className="limits-reader is-link" href={CONSOLE_SIGN_IN} target="_blank" rel="noopener noreferrer" title={tip} aria-label={tip}>sign in console</a>
 }
 
 const emailClass = (account: Account) => `limits-line__email${account.payer?.retired ? ' is-retired' : ''}`

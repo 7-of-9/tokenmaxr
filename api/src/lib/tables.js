@@ -63,7 +63,8 @@ function clean(entity) {
 
 // ---------- Azure ----------
 
-export function azureStore({ connectionString, prefix } = {}) {
+// tableOptions: the table clients' own options (a script gives its requests a time limit; the API passes none).
+export function azureStore({ connectionString, prefix, tableOptions } = {}) {
   if (!connectionString) throw new Error('AGENTS_STORAGE_CONNECTION_STRING is not set')
   prefix = checkPrefix(prefix)
   const lazyCreate = prefix !== ''
@@ -75,7 +76,7 @@ export function azureStore({ connectionString, prefix } = {}) {
     const full = prefix + name
     let entry = clients.get(full)
     if (!entry) {
-      const client = TableClient.fromConnectionString(connectionString, full)
+      const client = TableClient.fromConnectionString(connectionString, full, tableOptions)
       const ready = lazyCreate || createOnUse || CREATED_ON_USE.has(name) ? client.createTable().catch((err) => {
         if (isStatus(err, 409)) return
         // Not cached: the next call tries to create it again.

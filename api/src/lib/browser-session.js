@@ -1,8 +1,9 @@
 // SWA signs the user in; our revocable session keeps that login across SWA expiry.
 // Store only a hash of the random cookie. There is deliberately no idle/absolute TTL.
 import { randomBytes, createHash } from 'node:crypto'
-import { parsePrincipal } from './auth.js'
+import { ownerDecision, parsePrincipal } from './auth.js'
 import { resolveCtx } from './context.js'
+import { getDefaultStore } from './tables.js'
 import { error, json } from './http.js'
 
 export const SESSION_COOKIE = '__Host-d0m1_session'
@@ -40,6 +41,34 @@ export function withOptionalBrowserSession(handler) {
     const headers = { ...req.headers }
     delete headers['x-ms-client-principal']
     return handler({ ...req, headers }, ctx)
+  }
+}
+
+/**
+ * Is this request the owner's, by the site's own browser session alone? For public endpoints that let the owner past
+ * their per-visitor limits (owner direction 10-Dec-2026). True only for a same-origin browser whose
+ * session cookie has a row in browsersessions whose stored principal passes the owner check (AGENTS_OWNER_IDS, as the
+ * owner-only views). No header the caller sends is trusted for it, x-ms-client-principal included. Never throws: false
+ * without a cookie (no storage read), on storage trouble, or after timeoutMs.
+ */
+export async function isOwnerSession(req, { store, env = process.env, timeoutMs = 1000 } = {}) {
+  const headers = req?.headers || {}
+  if (!tokenFrom(headers) || !sameOrigin(headers)) return false
+  const st = store ?? (env.AGENTS_STORAGE_CONNECTION_STRING ? getDefaultStore(env) : null)
+  if (!st) return false
+  let timer
+  try {
+    const session = await Promise.race([
+      readSession({ headers }, st),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); timer.unref?.() }),
+    ])
+    if (!session) return false
+    const principal = Buffer.from(JSON.stringify(session.principal)).toString('base64')
+    return ownerDecision({ 'x-ms-client-principal': principal }, env.AGENTS_OWNER_IDS || '').status === 200
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
   }
 }
 
