@@ -1,6 +1,7 @@
 package walkie
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -65,5 +66,31 @@ func TestQueueTook(t *testing.T) {
 	defer func() { queueWait = old }()
 	if queueTook(transcriptWith(t, lineEnqueue, lineOther), 0, text) {
 		t.Error("a message still queued was seen as taken")
+	}
+}
+
+// A session whose state changes is reported at once, not at the next Interval.
+func TestBoardSigChanges(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(status string, at int64) {
+		b := fmt.Sprintf(`{"pid":%d,"sessionId":"11111111-2222-3333-4444-555555555555","cwd":"/tmp","name":"n","status":%q,"statusUpdatedAt":%d}`, os.Getpid(), status, at)
+		if err := os.WriteFile(filepath.Join(dir, "sessions", fmt.Sprintf("%d.json", os.Getpid())), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("busy", 1)
+	a := boardSig(dir)
+	if a == "" {
+		t.Fatal("a live session is not in the signature")
+	}
+	if boardSig(dir) != a {
+		t.Error("the signature changed with nothing changed")
+	}
+	write("idle", 2)
+	if boardSig(dir) == a {
+		t.Error("the signature did not change when the session went idle")
 	}
 }

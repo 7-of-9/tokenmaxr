@@ -60,10 +60,13 @@ import (
 	"github.com/7-of-9/tokenmaxr/collector/internal/paths"
 )
 
-// Interval is how often board reports; Poll how often follow looks for more.
+// Interval is how often board reports; Poll how often follow looks for more;
+// Watch is how often board looks, between reports, for a session whose state
+// changed (it reports at once then).
 var (
 	Interval = 8 * time.Second
 	Poll     = 500 * time.Millisecond
+	Watch    = time.Second
 )
 
 const (
@@ -282,12 +285,33 @@ func board(ctx context.Context, dir string, w *writer) int {
 		if !w.say(msg) {
 			return 0
 		}
-		select {
-		case <-ctx.Done():
-			return 0
-		case <-time.After(Interval):
+		// The next board is due in Interval, or at once when a session's state changes (it starts or ends a turn,
+		// waits at a prompt, is renamed, begins or exits): the phone showed "Working…" and its esc key for up to
+		// twelve seconds after a reply had ended (owner direction 14-Dec-2026: "re-assess all the UI/UX"). Looked for
+		// every second; a change is reported a moment later, so the transcript's end is in the same board.
+		was, step := boardSig(dir), min(Watch, Interval)
+		for waited := time.Duration(0); waited < Interval; waited += step {
+			select {
+			case <-ctx.Done():
+				return 0
+			case <-time.After(step):
+			}
+			if boardSig(dir) != was {
+				time.Sleep(step / 4)
+				break
+			}
 		}
 	}
+}
+
+// boardSig is the live sessions' states in one string: which sessions there
+// are, what each is called and doing, and since when.
+func boardSig(dir string) string {
+	var b strings.Builder
+	for _, r := range live(dir) {
+		fmt.Fprintf(&b, "%d|%s|%s|%s|%d;", r.Pid, r.SessionID, r.Name, r.Status, r.StatusAt)
+	}
+	return b.String()
 }
 
 func follow(ctx context.Context, dir, sid, from string, w *writer) int {
