@@ -24,9 +24,21 @@ type desktopReq struct {
 }
 
 // Keys are the keys walkie may press in a session's terminal: Claude Code's
-// interrupt, and what moves through and answers its prompts. Nothing that
-// types text.
-var Keys = map[string]bool{"escape": true, "enter": true, "up": true, "down": true}
+// interrupt, what moves through and answers its prompts, and "sendnow":
+// Claude Code's send-now chord, ctrl+x ctrl+s, which makes it take the messages
+// waiting in its queue at once instead of at its next step (owner direction
+// 14-Dec-2026: "always ensure that my walkie msgs are ALWAYS made current
+// immediately"). Nothing that types text.
+//
+// The chord, not ctrl+enter: Claude Code binds send-now to both and shows
+// whichever the terminal can tell apart ("ctrl+enter to send now" in Ghostty,
+// "ctrl+x ctrl+s to send now" elsewhere), and the chord is two plain control
+// bytes that every terminal passes. Checked on Claude Code 2.1.332, 2.1.334 and
+// 2.1.346 (14-Dec-2026): with a message queued behind a running command, the
+// command goes on in the background and the message is answered within 2 s;
+// while a reply is being written the reply is cut where it was; with nothing
+// queued the chord does nothing.
+var Keys = map[string]bool{"escape": true, "enter": true, "up": true, "down": true, "sendnow": true}
 
 // Tab is one terminal tab.
 type Tab struct {

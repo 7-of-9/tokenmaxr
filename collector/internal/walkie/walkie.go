@@ -26,6 +26,9 @@
 //	                        live session <name> (base64url) and press enter,
 //	                        as the owner would at it (a Mac's Ghostty tab,
 //	                        named by the hub; on Windows its console).
+//	                        If Claude Code was working and put the message in
+//	                        its queue, its send-now chord (the key "sendnow")
+//	                        is pressed too, so the message is taken at once.
 //	put <ext>               keep the picture on stdin (base64; png, jpg, gif or
 //	                        webp, checked by its first bytes) in tokenmaxr's
 //	                        home and say its path, for a message that names
@@ -34,7 +37,8 @@
 //	                        press one key in the terminal of the live session
 //	                        <name> (base64url), as the owner would at it:
 //	                        escape (Claude Code's interrupt), enter, up or
-//	                        down (its prompts' choices). On a Mac the hub
+//	                        down (its prompts' choices), or sendnow (ctrl+x
+//	                        ctrl+s: take what waits in its queue at once). On a Mac the hub
 //	                        says which Ghostty window and tab it means.
 package walkie
 
@@ -441,7 +445,27 @@ func typeText(ctx context.Context, dir, name64, window, index string, stdin io.R
 			if agyR != nil {
 				r.Delivered = agyArrived(agyR, int(before), text)
 			} else {
-				r.Delivered = typedArrived(path, before, text)
+				r.Delivered, r.Queued = typedArrived(path, before, text)
+				// Typed while Claude Code works, a message waits in its queue for the next step (a quarter of a minute
+				// behind a running command, longer behind a long reply). His messages from walkie never wait (owner
+				// direction 14-Dec-2026): Claude Code's send-now chord is pressed, and walkie says whether the queue
+				// then gave the message up.
+				if r.Queued {
+					kr := desktopReq{Op: "key", Name: name, Key: "sendnow", Window: window, Index: n, Pid: target.Pid, Dir: target.Cwd}
+					var pressed Result
+					if !askDesktop(kr, &pressed, 15*time.Second) || !pressed.OK {
+						// no app, or one from before this key: pressed from here where that can work (a terminal)
+						if PressKey(ctx, kr) == nil {
+							pressed.OK = true
+						}
+					}
+					if pressed.OK {
+						r.Now = queueTook(path, before, text)
+					}
+					if !r.Now {
+						r.Said = "queued: Claude Code takes it at its next step"
+					}
+				}
 			}
 			if !r.Delivered {
 				r.Said = "typed, but it has not shown in the session yet"
@@ -462,23 +486,83 @@ func typeText(ctx context.Context, dir, name64, window, index string, stdin io.R
 	return 0
 }
 
-// typedArrived looks for the start of text in what the transcript gained, for
-// up to 5 s. A text with no plain start to look for counts as arrived.
-func typedArrived(path string, from int64, text string) bool {
+// typedNeedle is the plain start of text to look for in a transcript ("" when
+// it has none long enough to tell it by).
+func typedNeedle(text string) string {
 	needle := strings.TrimSpace(plain.FindString(text))
 	if len(needle) > 40 {
 		needle = needle[:40]
 	}
-	if len(needle) < 6 || path == "" {
-		return true
+	if len(needle) < 6 {
+		return ""
 	}
-	for i := 0; i < 10; i++ {
-		if st, err := os.Stat(path); err == nil && st.Size() > from {
-			if b, err := readRange(path, from, min(st.Size()-from, 4<<20)); err == nil && strings.Contains(string(b), needle) {
+	return needle
+}
+
+// gained is what the transcript gained since from, by lines.
+func gained(path string, from int64) []string {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() <= from {
+		return nil
+	}
+	b, err := readRange(path, from, min(st.Size()-from, 4<<20))
+	if err != nil {
+		return nil
+	}
+	return strings.Split(string(b), "\n")
+}
+
+func queueLine(l, op string) bool {
+	return strings.Contains(l, `"type":"queue-operation"`) && strings.Contains(l, `"operation":"`+op+`"`)
+}
+
+// typedArrived looks for the start of text in what the transcript gained, for
+// up to 5 s: arrived says it is there, queued that it is there as a message
+// put in Claude Code's queue (typed while it worked) and not yet a prompt. A
+// text with no plain start to look for counts as arrived, and as queued when
+// the transcript gained a queued message at all.
+func typedArrived(path string, from int64, text string) (arrived, queued bool) {
+	if path == "" {
+		return true, false
+	}
+	needle := typedNeedle(text)
+	for i := 0; i < 25; i++ {
+		for _, l := range gained(path, from) {
+			if needle != "" && !strings.Contains(l, needle) {
+				continue
+			}
+			if queueLine(l, "enqueue") {
+				return true, true
+			}
+			if needle != "" {
+				arrived = true // as a prompt, unless a queue line with it follows in this same read
+			}
+		}
+		if arrived || (needle == "" && i >= 4) { // a text with nothing to look for: a second for a queue line to show
+			return true, false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return false, false
+}
+
+var queueWait = 30 // looks, 200 ms apart
+
+// queueTook waits up to 6 s for Claude Code's queue to give the message up
+// after send-now: the transcript gains a queue line for it that is not its
+// queueing, or the message as it was handed to the model.
+func queueTook(path string, from int64, text string) bool {
+	needle := typedNeedle(text)
+	for i := 0; i < queueWait; i++ {
+		for _, l := range gained(path, from) {
+			if needle != "" && !strings.Contains(l, needle) {
+				continue
+			}
+			if (strings.Contains(l, `"type":"queue-operation"`) && !queueLine(l, "enqueue")) || strings.Contains(l, `"queued_command"`) {
 				return true
 			}
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
 	}
 	return false
 }
@@ -570,6 +654,8 @@ type Result struct {
 	OK        bool   `json:"ok"`
 	Delivered bool   `json:"delivered"`
 	Said      string `json:"said"`
+	Queued    bool   `json:"queued,omitempty"` // typed while Claude Code worked: it went to its queue
+	Now       bool   `json:"now,omitempty"`    // ... and send-now was pressed and the queue gave it up at once
 }
 
 // Relay delivers text to the live session named name through Claude Code's

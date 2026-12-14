@@ -332,9 +332,10 @@ func PressKey(ctx context.Context, req desktopReq) error {
 		vk, ch uint16
 		flags  uint32
 	}
-	const enhanced = 0x0100
-	keys := map[string]k{"escape": {0x1B, 0x1B, 0}, "enter": {0x0D, 0x0D, 0}, "up": {0x26, 0, enhanced}, "down": {0x28, 0, enhanced}}
-	key, ok := keys[req.Key]
+	const enhanced, leftCtrl = 0x0100, 0x0008
+	keys := map[string][]k{"escape": {{0x1B, 0x1B, 0}}, "enter": {{0x0D, 0x0D, 0}}, "up": {{0x26, 0, enhanced}}, "down": {{0x28, 0, enhanced}},
+		"sendnow": {{0x58, 0x18, leftCtrl}, {0x53, 0x13, leftCtrl}}} // ctrl+x ctrl+s, Claude Code's send-now chord
+	seq, ok := keys[req.Key]
 	if !ok || !Keys[req.Key] {
 		return errors.New("not a key walkie presses")
 	}
@@ -367,9 +368,12 @@ func PressKey(ctx context.Context, req desktopReq) error {
 		ch        uint16
 		ctrl      uint32
 	}
-	recs := [2]rec{{eventType: 1, down: 1, repeat: 1, vk: key.vk, ch: key.ch, ctrl: key.flags}, {eventType: 1, down: 0, repeat: 1, vk: key.vk, ch: key.ch, ctrl: key.flags}}
+	var recs []rec
+	for _, key := range seq {
+		recs = append(recs, rec{eventType: 1, down: 1, repeat: 1, vk: key.vk, ch: key.ch, ctrl: key.flags}, rec{eventType: 1, down: 0, repeat: 1, vk: key.vk, ch: key.ch, ctrl: key.flags})
+	}
 	var n uint32
-	if r, _, e := write.Call(uintptr(h), uintptr(unsafe.Pointer(&recs[0])), 2, uintptr(unsafe.Pointer(&n))); r == 0 || n != 2 {
+	if r, _, e := write.Call(uintptr(h), uintptr(unsafe.Pointer(&recs[0])), uintptr(len(recs)), uintptr(unsafe.Pointer(&n))); r == 0 || int(n) != len(recs) {
 		return errors.New("the key was not taken: " + e.Error())
 	}
 	return nil

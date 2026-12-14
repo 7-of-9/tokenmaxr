@@ -166,7 +166,11 @@ const ghosttyKeyScript = `on run argv
 				if (count of tabs of w) < n then return "that tab is gone"
 				set term to focused terminal of (tab n of w)
 				if (working directory of term) is not dir and (nm is "" or (name of term) does not contain nm) then return "that tab has moved: look again"
-				send key k to term
+				if k is "sendnow" then
+					perform action "text:\\x18\\x13" on term
+				else
+					send key k to term
+				end if
 				return "ok"
 			end if
 		end repeat
@@ -176,7 +180,12 @@ end run`
 
 // Ghostty's own names for them (checked against Ghostty on 9-Dec-2026: it refuses "arrow_up", and a digit key
 // sent this way types nothing).
-var ghosttyKeys = map[string]string{"escape": "escape", "enter": "enter", "up": "arrowUp", "down": "arrowDown"}
+//
+// "sendnow" (ctrl+x ctrl+s) is not sent as keys: Claude Code turns on the kitty keyboard protocol in Ghostty, and
+// there Ghostty's 'send key "x" modifiers "control"' puts nothing at all into the terminal (measured with a byte
+// logger, 14-Dec-2026: the key arrives in a plain terminal and vanishes with the protocol on). Ghostty's "text:"
+// action writes the two control bytes as they are, and Claude Code takes them as the chord.
+var ghosttyKeys = map[string]string{"escape": "escape", "enter": "enter", "up": "arrowUp", "down": "arrowDown", "sendnow": "sendnow"}
 
 // PressKey presses req.Key in the session's Ghostty terminal. It works only in
 // the owner's desktop session (the app's, or a terminal's).
