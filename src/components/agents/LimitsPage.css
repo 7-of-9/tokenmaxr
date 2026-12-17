@@ -91,7 +91,7 @@
    gauge, the reset. */
 .limits-line {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px 9rem 17.5rem;
+  grid-template-columns: minmax(0, 1fr) 340px auto 17.5rem;
   align-items: center;
   gap: 8px 20px;
   padding: 11px 18px;
@@ -100,9 +100,10 @@
 
 /* A row with a projects toggle starts with it; the panel below it is indented
    under the same square with a rail from it. */
-.limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr) 340px 9rem 17.5rem; cursor: pointer; }
+.limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr) 340px auto 17.5rem; cursor: pointer; }
 
-/* The limited slot sits between the gauge and the reset; empty when the account is not limited. */
+/* The limited slot sits between the gauge and the reset; empty, and no wider than nothing, when the account is not
+   limited (15-Dec-2026: its fixed 9rem was the empty space right of the batteries). */
 .limits-limited { color: var(--lim-stop); font-size: 12px; white-space: nowrap; }
 .limits-limited__clock { font-family: var(--gh-mono); font-variant-numeric: tabular-nums; }
 .limits-limited__clock strong { font-weight: 600; }
@@ -294,6 +295,17 @@
 .limits-line__who > .limits-track { flex: 0 1 auto; min-width: 0; }
 .limits-line__who > .limits-track > * { flex: none; }
 .limits-line__who > .limits-track > .limits-line__email { flex: 0 1 auto; overflow: hidden; min-width: 6ch; text-overflow: ellipsis; }
+/* The address in full, never cut short, on one line (owner, 15-Dec-2026: "single line, nowrap, full emails always -
+   render smaller if u have to"): the row's notes give way first, and where the line is narrow the address is set
+   smaller. One click selects the whole address. */
+.limits-line__email { user-select: all; -webkit-user-select: all; }
+@media (min-width: 701px) {
+  .limits-line__who { container-type: inline-size; }
+  .limits-line__who > .limits-track { flex: 0 0 auto; }
+  .limits-line__who > .limits-track > .limits-line__email { flex: none; overflow: visible; min-width: max-content; }
+}
+@container (max-width: 500px) { .limits-line__email { font-size: 12px; letter-spacing: -0.01em; } }
+@container (max-width: 430px) { .limits-line__email { font-size: 11px; } }
 .limits-line__detail { color: var(--gh-muted); font-size: 12px; }
 
 .limits-line__org {
@@ -645,8 +657,8 @@ a.limits-resets:focus-visible { outline: 2px solid var(--resets); outline-offset
   }
 
   /* The gauge and reset share a second line under who. */
-  .limits-line { grid-template-columns: minmax(0, 1fr) 10rem 22rem; gap: 10px 16px; padding: 12px 14px; }
-  .limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr) 10rem 22rem; }
+  .limits-line { grid-template-columns: minmax(0, 1fr) auto 22rem; gap: 10px 16px; padding: 12px 14px; }
+  .limits-line.has-toggle { grid-template-columns: auto minmax(0, 1fr) auto 22rem; }
   .limits-line__who { grid-column: 1 / -1; }
   .limits-line.has-toggle .limits-line__who { grid-column: 2 / -1; }
   .limits-line.has-toggle .limits-bar { grid-column: 2; }

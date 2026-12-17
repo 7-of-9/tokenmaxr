@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 // The GitHub Pages build (vite.pages.config.ts) swaps d0m1.com's footer for nothing.
 import Footer from '../Footer'
-import { useGateBlocked } from './gate'
+import { useGateBlocked, usePublicPrompts } from './gate'
 import { useTokensSite } from './site'
 import '../GalleryPage.css'
 import './agents-base.css'
@@ -38,7 +38,9 @@ const TokensShell = ({ crumbs, className = '', children }: TokensShellProps) => 
   // Visitors get the site's public pages (d0m1.com: Prompts) beside "tokens", on /tokens and on those pages, as the
   // owner gets his; never the visitors the ask-me gate keeps out (gate.ts), so nothing shows them the page exists.
   const blocked = useGateBlocked()
-  const publicPages = !showPrivatePages && !blocked ? (site.publicPages ?? []) : []
+  // ... and only once the page's API has answered this visitor with it: switched off, there is no link at all
+  const promptsOn = usePublicPrompts(!showPrivatePages && !blocked && (site.publicPages?.length ?? 0) > 0)
+  const publicPages = !showPrivatePages && !blocked && promptsOn ? (site.publicPages ?? []) : []
   const publicHere = tokenRoute && publicPages.length > 0 && (location.pathname === home || publicPages.some(page => page.to === location.pathname))
   const navPages = showPrivatePages ? site.ownerPages : publicHere ? publicPages : []
   const collapsed = tokenRoute && (showPrivatePages || publicHere)

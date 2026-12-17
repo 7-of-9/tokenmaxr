@@ -103,15 +103,43 @@ func askDesktop(req desktopReq, out any, timeout time.Duration) bool {
 
 var tabCache struct {
 	sync.Mutex
-	at   time.Time
-	tabs []Tab
+	at     time.Time // the last read, whether it worked or not
+	goodAt time.Time // the last read that worked
+	tabs   []Tab
 }
 
 // Ghostty's scripting dictionary: windows (id) > tabs (index, selected, name)
 // > focused terminal (name, working directory). Not asked while Ghostty isn't
 // running (a "tell" would start it). Fields are split by the unit separator,
 // rows by line feeds.
+//
+// Each property is asked for once a window, for all its tabs together: five
+// questions a window. Asked tab by tab (six questions a tab, as it was until
+// 0.4.74) the read took 2 to 5 s with the owner's 22 tabs, ran past its 5 s
+// limit one time in a few, and walkie then showed the Mac's sessions with no
+// tabs, in another order, for up to minutes (measured 17-Dec-2026). Together
+// it takes about 0.4 s and gives the same rows.
 const ghosttyScript = `if application "Ghostty" is not running then return ""
+set out to ""
+set sep to (character id 31)
+tell application "Ghostty"
+	repeat with w in windows
+		set wid to id of w
+		set idx to index of tabs of w
+		set sel to selected of tabs of w
+		set nms to name of tabs of w
+		set tns to name of focused terminal of tabs of w
+		set dirs to working directory of focused terminal of tabs of w
+		repeat with i from 1 to count of idx
+			set out to out & wid & sep & (item i of idx) & sep & (item i of sel) & sep & (item i of nms) & sep & (item i of tns) & sep & (item i of dirs) & linefeed
+		end repeat
+	end repeat
+end tell
+return out`
+
+// ghosttyScriptEach is the same read tab by tab: tried when the read above
+// fails (one tab that can't answer a question fails its whole window there).
+const ghosttyScriptEach = `if application "Ghostty" is not running then return ""
 set out to ""
 set sep to (character id 31)
 tell application "Ghostty"
@@ -125,27 +153,52 @@ tell application "Ghostty"
 end tell
 return out`
 
+// runGhosttyScript runs one of the scripts above; false when it failed or ran
+// past its limit. A variable so a test can stand in for osascript.
+var runGhosttyScript = func(ctx context.Context, script string, limit time.Duration) (string, bool) {
+	cctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "/usr/bin/osascript", "-e", script).Output()
+	return string(out), err == nil
+}
+
+func parseGhosttyTabs(out string) []Tab {
+	tabs := []Tab{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Split(line, "\x1f")
+		if len(f) == 6 {
+			n, _ := strconv.Atoi(f[1])
+			tabs = append(tabs, Tab{Term: "ghostty", Window: f[0], Index: n, Selected: f[2] == "true", Name: f[3], Title: f[4], Dir: f[5]})
+		}
+	}
+	return tabs
+}
+
+// tabsStand is how long the last good read stands for while reads fail.
+const tabsStand = 30 * time.Second
+
+// ghosttyTabs is Ghostty's tabs, read at most every 5 s. A read that failed is
+// not "no tabs" (until 0.4.74 it was, and one slow read emptied the phone's tab
+// strip): the last good list stands for 30 s, and after that the answer is
+// nil, so the board goes out without tabs and the hub decides what to show.
 func ghosttyTabs(ctx context.Context) []Tab {
 	tabCache.Lock()
 	defer tabCache.Unlock()
 	if time.Since(tabCache.at) < 5*time.Second {
 		return tabCache.tabs
 	}
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cctx, "/usr/bin/osascript", "-e", ghosttyScript).Output()
-	tabs := []Tab{}
-	if err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			f := strings.Split(line, "\x1f")
-			if len(f) == 6 {
-				n, _ := strconv.Atoi(f[1])
-				tabs = append(tabs, Tab{Term: "ghostty", Window: f[0], Index: n, Selected: f[2] == "true", Name: f[3], Title: f[4], Dir: f[5]})
-			}
-		}
+	out, ok := runGhosttyScript(ctx, ghosttyScript, 5*time.Second)
+	if !ok {
+		out, ok = runGhosttyScript(ctx, ghosttyScriptEach, 10*time.Second)
 	}
-	tabCache.at, tabCache.tabs = time.Now(), tabs
-	return tabs
+	now := time.Now()
+	tabCache.at = now
+	if ok {
+		tabCache.goodAt, tabCache.tabs = now, parseGhosttyTabs(out)
+	} else if now.Sub(tabCache.goodAt) > tabsStand {
+		tabCache.tabs = nil
+	}
+	return tabCache.tabs
 }
 
 // The key goes to the terminal of the tab the hub named, and only if that

@@ -459,7 +459,8 @@ function CreditTag({ account }: { account: Account }) {
         `read ${READ_AT.format(new Date(credit.observedAt))}`,
       ].filter(Boolean).join(' · ')
   const tag = <span className={`limits-credit${credit.remaining === 0 ? ' is-spent' : ''}`} title={tip} role="img" aria-label={tip}>
-    <span>API</span>{amount}{credit.monthly ? '/mo' : <span>left</span>}
+    {/* whole dollars, no "left" (owner, 15-Dec-2026: "'API $196' is fine, no need 'left'"); the exact figure is in the tip */}
+    <span>API</span>{money(Math.round(credit.remaining / 100) * 100, credit.currency)}{credit.monthly ? '/mo' : null}
   </span>
   if (!credit.consoleSignedOut) {
     return tag
