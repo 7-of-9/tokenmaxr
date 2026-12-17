@@ -75,7 +75,7 @@ func serveDesktop(ctx context.Context, c net.Conn, logf func(string, ...any)) {
 		logf("walkie: typed to %q: %s", req.Name, r.Said)
 		out = r
 	case "tabs":
-		out = map[string]any{"tabs": ghosttyTabs(ctx)}
+		out = map[string]any{"tabs": ghosttyTabs(ctx, tabsFirst)}
 	default:
 		return
 	}
@@ -103,9 +103,10 @@ func askDesktop(req desktopReq, out any, timeout time.Duration) bool {
 
 var tabCache struct {
 	sync.Mutex
-	at     time.Time // the last read, whether it worked or not
-	goodAt time.Time // the last read that worked
-	tabs   []Tab
+	tabs    []Tab     // the last read that worked
+	goodAt  time.Time // when it ended
+	doneAt  time.Time // when the last read ended, whether it worked or not
+	reading bool      // a read is running: never two at once
 }
 
 // Ghostty's scripting dictionary: windows (id) > tabs (index, selected, name)
@@ -174,31 +175,64 @@ func parseGhosttyTabs(out string) []Tab {
 	return tabs
 }
 
-// tabsStand is how long the last good read stands for while reads fail.
-const tabsStand = 30 * time.Second
+// A read of Ghostty's tabs can take seconds: every question is answered on
+// Ghostty's main thread, and on a busy Mac (load over 100 on 17-Dec-2026) the
+// five questions a window took 2 to 9 s. So nobody waits for one:
+//   - reads run in the background, one at a time, each with tabsLimit, and the
+//     next starts no sooner than tabsRest after the last ended (Ghostty is left
+//     alone in between), and only when someone asks;
+//   - whoever asks gets the last good read at once. It stands for tabsStand
+//     while reads fail or run slow: a tab strip a minute old is right nearly
+//     always, and an empty one never was (0.4.73 answered "no tabs" after one
+//     slow read, and walkie's Mac tabs came and went all day);
+//   - after tabsStand without a good read the answer is nil: the board goes out
+//     without tabs and the hub decides what to show.
+const (
+	tabsRest  = 5 * time.Second
+	tabsLimit = 20 * time.Second
+	tabsStand = 90 * time.Second
+	tabsFirst = 5 * time.Second // how long the app's first asker waits for the first read (it gives up at 6 s)
+)
 
-// ghosttyTabs is Ghostty's tabs, read at most every 5 s. A read that failed is
-// not "no tabs" (until 0.4.74 it was, and one slow read emptied the phone's tab
-// strip): the last good list stands for 30 s, and after that the answer is
-// nil, so the board goes out without tabs and the hub decides what to show.
-func ghosttyTabs(ctx context.Context) []Tab {
+// ghosttyTabs is Ghostty's tabs as last read; first is how long to wait for
+// the first read when there has been none.
+func ghosttyTabs(ctx context.Context, first time.Duration) []Tab {
+	tabCache.Lock()
+	if !tabCache.reading && time.Since(tabCache.doneAt) >= tabsRest {
+		tabCache.reading = true
+		go readGhosttyTabs(ctx)
+	}
+	have := !tabCache.goodAt.IsZero()
+	tabCache.Unlock()
+	for end := time.Now().Add(first); !have && time.Now().Before(end) && ctx.Err() == nil; {
+		time.Sleep(50 * time.Millisecond)
+		tabCache.Lock()
+		have = !tabCache.goodAt.IsZero()
+		tabCache.Unlock()
+	}
 	tabCache.Lock()
 	defer tabCache.Unlock()
-	if time.Since(tabCache.at) < 5*time.Second {
-		return tabCache.tabs
-	}
-	out, ok := runGhosttyScript(ctx, ghosttyScript, 5*time.Second)
-	if !ok {
-		out, ok = runGhosttyScript(ctx, ghosttyScriptEach, 10*time.Second)
-	}
-	now := time.Now()
-	tabCache.at = now
-	if ok {
-		tabCache.goodAt, tabCache.tabs = now, parseGhosttyTabs(out)
-	} else if now.Sub(tabCache.goodAt) > tabsStand {
-		tabCache.tabs = nil
+	if tabCache.goodAt.IsZero() || time.Since(tabCache.goodAt) > tabsStand {
+		return nil
 	}
 	return tabCache.tabs
+}
+
+// readGhosttyTabs is one read: all a window's tabs together, and tab by tab
+// only when that fails at once (a script error, not a slow Ghostty: a second,
+// slower script would only add to the wait).
+func readGhosttyTabs(ctx context.Context) {
+	began := time.Now()
+	out, ok := runGhosttyScript(ctx, ghosttyScript, tabsLimit)
+	if !ok && time.Since(began) < 2*time.Second {
+		out, ok = runGhosttyScript(ctx, ghosttyScriptEach, tabsLimit)
+	}
+	tabCache.Lock()
+	defer tabCache.Unlock()
+	tabCache.reading, tabCache.doneAt = false, time.Now()
+	if ok {
+		tabCache.tabs, tabCache.goodAt = parseGhosttyTabs(out), tabCache.doneAt
+	}
 }
 
 // The key goes to the terminal of the tab the hub named, and only if that
@@ -307,5 +341,8 @@ func TypeText(ctx context.Context, req desktopReq) error {
 	return nil
 }
 
-// localTabs reads Ghostty's tabs in this process (the app's read, for a check).
-func localTabs(ctx context.Context) ([]Tab, error) { return ghosttyTabs(ctx), nil }
+// localTabs reads Ghostty's tabs in this process (the app's read, for a check):
+// it waits for the whole of one read.
+func localTabs(ctx context.Context) ([]Tab, error) {
+	return ghosttyTabs(ctx, tabsLimit+5*time.Second), nil
+}
